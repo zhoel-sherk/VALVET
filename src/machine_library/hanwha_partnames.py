@@ -21,8 +21,16 @@ from parsers.regex_api import I, search
 
 HANWHA_CONFIDENCE_KNOWN_LEVELS: frozenset[int] = frozenset((0, 10, 20, 40))
 
-_DEFAULT_MIN_PARTNAME_LEN = 5
+_DEFAULT_MIN_PARTNAME_LEN = 2
 _PACKAGE_ONLY_RE = re.compile(rf"^({PACKAGE_PATTERN})$", I)
+# Short package / connector words that are not orderable part numbers.
+_JUNK_SHORT_TOKEN_RE = re.compile(
+    r"^(?:HDMI|USB|TQFP|LQFP|SOP|SO|SSOP|TSSOP|QFP|QFN|BGA|DIP|SIP|TO|DO|SOT)\d*$",
+    I,
+)
+# Three-character marking/placeholder codes (Y01); real short MPNs are SS24,
+# ABM8, M7 and have a different shape.
+_JUNK_MARKING_RE = re.compile(r"^[A-Za-z]\d{2}$")
 
 # Chip passives in Hanwha user libs (PARTDESC / PARTNAME templates).
 _CHIP_PASSIVE = (
@@ -154,9 +162,13 @@ def is_junk_hanwha_partname(
         return True
     if "__" in pn:
         return True
-    if len(pn) <= 6 and pn.endswith("_"):
+    if pn.endswith("_"):
         return True
     if _PACKAGE_ONLY_RE.fullmatch(pn):
+        return True
+    if _JUNK_SHORT_TOKEN_RE.fullmatch(pn):
+        return True
+    if _JUNK_MARKING_RE.fullmatch(pn):
         return True
     if len(pn) < min_len:
         return True

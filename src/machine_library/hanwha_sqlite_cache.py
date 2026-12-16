@@ -55,14 +55,12 @@ def file_sha256(path: Path, *, chunk: int = 1024 * 1024) -> str:
 
 
 def cache_is_fresh(source_mdb: str | Path, cache_dir: str | Path) -> bool:
-    """True when vision.sqlite exists and meta matches source path + mtime."""
+    """True when the SQLite cache matches the source path/size/mtime/sha256 and
+    contains a readable non-empty PART_Det table."""
     dest = Path(cache_dir)
     src = Path(source_mdb)
-    if (
-        not src.is_file()
-        or not sqlite_path(dest).is_file()
-        or not meta_path(dest).is_file()
-    ):
+    sql_p = sqlite_path(dest)
+    if not src.is_file() or not sql_p.is_file() or not meta_path(dest).is_file():
         return False
     try:
         meta = json.loads(meta_path(dest).read_text(encoding="utf-8"))
@@ -80,14 +78,44 @@ def cache_is_fresh(source_mdb: str | Path, cache_dir: str | Path) -> bool:
     stored_ns = meta.get("source_mtime_ns")
     if stored_ns is not None:
         try:
-            return int(stored_ns) == st.st_mtime_ns
+            if int(stored_ns) != st.st_mtime_ns:
+                return False
         except (TypeError, ValueError):
             return False
-    try:
-        stored = float(meta.get("source_mtime") or 0)
-    except (TypeError, ValueError):
+    else:
+        try:
+            stored = float(meta.get("source_mtime") or 0)
+        except (TypeError, ValueError):
+            return False
+        if abs(st.st_mtime - stored) >= 0.001:
+            return False
+    # Stored SHA-256 protects against mtime-preserving copies/restores and
+    # same-size edits within one filesystem timestamp tick.
+    stored_sha = str(meta.get("source_sha256") or "").strip().lower()
+    if not stored_sha:
         return False
-    return abs(st.st_mtime - stored) < 0.001
+    try:
+        if stored_sha != file_sha256(src):
+            return False
+    except OSError:
+        return False
+    # A partial/empty SQLite file must never look fresh (failed import/forced
+    # reload crash). Check the required table exists and has rows.
+    try:
+        con = sqlite3.connect(f"file:{sql_p}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='PART_Det'"
+            ).fetchone()
+            if row is None:
+                return False
+            if con.execute("SELECT 1 FROM PART_Det LIMIT 1").fetchone() is None:
+                return False
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return False
+    return True
 
 
 def _progress(cb: ProgressFn | None, pct: int, msg: str) -> None:
@@ -140,13 +168,14 @@ def _read_mdb_table(
             return df
     try:
         raw = mdbtools.export_table_csv(mdb_path, table)
-    except mdbtools.HanwhaMdbToolsError as e:
-        logger.warning(
-            "mdbtools export of %s failed (%s); empty frame",
+    except mdbtools.HanwhaMdbToolsError:
+        logger.exception(
+            "Reading %s from %s failed via ODBC and mdbtools; aborting import "
+            "instead of caching an empty table",
             table,
-            e,
+            mdb_path.name,
         )
-        return pd.DataFrame(columns=list(columns))
+        raise
     df = pd.read_csv(io.StringIO(raw))
     keep = [c for c in columns if c in df.columns]
     return df[keep] if keep else pd.DataFrame(columns=list(columns))
@@ -210,8 +239,9 @@ def import_mdb_to_cache(
     n_tables = len(spec)
 
     sql_path = sqlite_path(dest)
-    if sql_path.is_file():
-        sql_path.unlink()
+    tmp_sql = sql_path.with_name(sql_path.name + ".tmp")
+    if tmp_sql.exists():
+        tmp_sql.unlink()
 
     odbc_conn = None
     if sys.platform == "win32":
@@ -227,18 +257,38 @@ def import_mdb_to_cache(
             )
             odbc_conn = None
 
-    sconn = sqlite3.connect(str(sql_path))
+    part_rows = 0
+    sconn = sqlite3.connect(str(tmp_sql))
     try:
         for i, (table, cols) in enumerate(spec):
             pct = 10 + int(80 * (i / max(n_tables, 1)))
             _progress(progress, pct, f"Import {table} ({i + 1}/{n_tables})…")
             df = _read_mdb_table(src, table, cols, odbc_conn)
+            if table == "PART_Det":
+                part_rows = len(df)
             _write_df_sqlite(sconn, table, df)
+        if part_rows <= 0:
+            raise mdbtools.HanwhaMdbToolsError(
+                "PART_Det imported 0 rows; refusing to cache an empty library"
+            )
         sconn.commit()
-    finally:
+    except Exception:
         sconn.close()
         if odbc_conn is not None:
             odbc_conn.close()
+        try:
+            tmp_sql.unlink()
+        except OSError:
+            pass
+        raise
+    else:
+        sconn.close()
+        if odbc_conn is not None:
+            odbc_conn.close()
+
+    # Publish the complete SQLite file atomically, then the meta describing it;
+    # a crash/failure before this keeps the previous good cache intact.
+    tmp_sql.replace(sql_path)
 
     meta = {
         "source_path": str(src.resolve()),
@@ -249,7 +299,9 @@ def import_mdb_to_cache(
         "imported_at": datetime.now(timezone.utc).isoformat(),
         "tables": [t for t, _ in spec],
     }
-    meta_path(dest).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    meta_tmp = meta_path(dest).with_name(meta_path(dest).name + ".tmp")
+    meta_tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    meta_tmp.replace(meta_path(dest))
     _progress(progress, 100, "SQLite cache ready")
     return meta
 

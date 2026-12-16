@@ -5,15 +5,15 @@
     "confidence_levels": [
       40
     ],
-    "min_partname_len": 5,
+    "min_partname_len": 2,
     "exclude_passive_rc": true,
     "counts": {
       "total_rows": 1689,
       "after_confidence": 1145,
-      "accepted_partnames": 611,
+      "accepted_partnames": 610,
       "rejected_passive_rc": 405,
-      "rejected_junk": 129,
-      "rejected_total": 534
+      "rejected_junk": 130,
+      "rejected_total": 535
     }
   },
   "partnames": [
@@ -106,7 +106,6 @@
     "ACMS160808A121",
     "ACMS160808A600",
     "ADDR0110_P055A",
-    "ADDR0110_P055A_",
     "ADDR0110_P055A_F",
     "ADDR0207_P001A",
     "ADDR0207_P001A_F",

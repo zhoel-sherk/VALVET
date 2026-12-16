@@ -493,11 +493,10 @@ def test_same_normalized_spelling_is_still_ambiguous():
     assert hit[1] == "AMBIGUOUS hanwha_mdb"
 
 
-def test_different_parts_of_equal_length_are_not_ambiguous():
-    """Two distinct parts that merely share a length are resolved, not flagged."""
+def test_distinct_equal_length_parts_are_ambiguous():
+    """Two different parts with the same score cannot be resolved arbitrarily."""
     hit = clean_component.match_hanwha_mdb_partname(
         "xx IC_ABCxx and IC_XYZxx", {"IC_ABC", "IC_XYZ"}
     )
     assert hit is not None
-    assert hit[1] != "AMBIGUOUS hanwha_mdb"
-    assert hit[0] in {"IC_ABC", "IC_XYZ"}
+    assert hit[1] == "AMBIGUOUS hanwha_mdb"

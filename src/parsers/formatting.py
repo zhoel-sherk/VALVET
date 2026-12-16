@@ -211,11 +211,10 @@ def capacitor_fields_from_cleaned_segments(segs: list[str]) -> dict[str, str]:
 
     if cap_tokens:
         if len(cap_tokens) == 1:
-            tok = cap_tokens[0]
-            if is_cap_abs_pf_tolerance_token(tok) and not fields["nom"]:
-                fields["%"] = tok
-            else:
-                fields["nom"] = tok
+            # The nominal is always present in a cleaned capacitor string; an
+            # absolute 0.xx pF token alone (0.5pF) is the nominal, not a
+            # tolerance. Treating it as "%" dropped sub-1pF values entirely.
+            fields["nom"] = cap_tokens[0]
         else:
             ranked = sorted(
                 cap_tokens,

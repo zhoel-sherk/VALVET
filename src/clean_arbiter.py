@@ -37,6 +37,8 @@ class ParserCandidate:
 
 
 def vendor_pn_slots_from_string(cleaned: str, sep: str) -> Dict[str, str]:
+    if not str(sep or ""):
+        sep = "_"
     parts = [p for p in str(cleaned).split(sep) if str(p).strip()]
     return {f"p{i}": p for i, p in enumerate(parts)}
 
@@ -128,6 +130,12 @@ def score_candidate(candidate: ParserCandidate, cap_for_regex: float = 90.0) -> 
     return min(cap_for_regex, 40.0)
 
 
+def _slot_count(candidate: ParserCandidate) -> int:
+    return len(
+        [v for k, v in candidate.slots.items() if str(v).strip() and k != "fuzzy_score"]
+    )
+
+
 def pick_best(
     candidates: List[ParserCandidate], *, cap_for_regex: float = 90.0
 ) -> Optional[Tuple[ParserCandidate, float, str]]:
@@ -140,6 +148,28 @@ def pick_best(
         scored.append((c, sc, breakdown))
 
     scored.sort(key=lambda t: (-t[1], _TIER_ORDER.get(t[0].tier, 99), t[0].name))
-    best_c, best_s, _ = scored[0]
+    best_c, best_s, best_dbg = scored[0]
+    # A vendor PN decode is trusted only when it is at least as complete as the
+    # best regex hypothesis: a 2-3 segment vendor result used to outrank a full
+    # regex that recovered package/value/watt/tolerance from the description.
+    if best_c.tier == "vendor":
+        best_parts = _slot_count(best_c)
+        richer = [
+            (c, sc, dbg)
+            for c, sc, dbg in scored
+            if c.tier != "vendor"
+            and sc >= cap_for_regex
+            and _slot_count(c) > best_parts
+        ]
+        if richer:
+            richer.sort(
+                key=lambda t: (
+                    -_slot_count(t[0]),
+                    -t[1],
+                    _TIER_ORDER.get(t[0].tier, 99),
+                    t[0].name,
+                )
+            )
+            best_c, best_s, best_dbg = richer[0]
     dbg = "; ".join(x[2] for x in sorted(scored, key=lambda x: -x[1])[:8])
     return best_c, best_s, dbg

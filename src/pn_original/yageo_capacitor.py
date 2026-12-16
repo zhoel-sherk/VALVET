@@ -64,6 +64,8 @@ def parse(pn: str, component_type: str) -> str | None:
         "X7R": "X7R",
         "X5R": "X5R",
         "X7U": "X7U",
+        "X7S": "X7S",
+        "X6S": "X6S",
         "Y5V": "Y5V",
         "Y5U": "Y5U",
         "COG": "C0G",
@@ -96,13 +98,23 @@ def parse(pn: str, component_type: str) -> str | None:
         "9": "50V",
     }
 
-    tol_map = {"F": "1%", "G": "2%", "J": "5%", "K": "10%", "M": "20%"}
+    tol_map = {
+        "B": "0.1pF",
+        "C": "0.25pF",
+        "D": "0.5pF",
+        "F": "1%",
+        "G": "2%",
+        "J": "5%",
+        "K": "10%",
+        "M": "20%",
+        "Z": "+80%/-20%",
+    }
 
     size = size_map.get(pn[2:6], "")
     if not size:
         return None
 
-    temp_match = search(r"(X[57][RU]|Y[5U]|COG|NPO|X5R|X6S)", pn)
+    temp_match = search(r"(X[567][RUS]|Y5[VU]|COG|NPO)", pn)
     temp = temp_map.get(temp_match.group(1), "") if temp_match else ""
     if not temp and "X5R" in pn:
         temp = "X5R"
@@ -112,7 +124,15 @@ def parse(pn: str, component_type: str) -> str | None:
 
     npo_bn = search(r"NPO(\d)BN(\d{3})", pn, I) or search(r"NP0(\d)BN(\d{3})", pn, I)
     npo_br0 = search(r"NPO(\d)BN(5R\d)", pn, I) or search(r"NP0(\d)BN(5R\d)", pn, I)
-    if npo_br0:
+    npo_rdec = search(r"NPO(\d)BN(\dR\d)", pn, I) or search(r"NP0(\d)BN(\dR\d)", pn, I)
+    if npo_rdec:
+        # Class-1 NPO below 10 pF: letter R is the decimal point (1R0 = 1.0 pF).
+        vdig, rval = npo_rdec.groups()
+        voltage = voltage_before_bb.get(vdig, "") or voltage_letter.get(vdig, "")
+        whole, frac = rval.split("R", 1)
+        value_str = f"{int(whole)}.{frac}pF".replace(".0pF", "pF")
+        temp = temp or "C0G"
+    elif npo_br0:
         vdig, rval = npo_br0.groups()
         voltage = voltage_before_bb.get(vdig, "") or voltage_letter.get(vdig, "")
         mr0 = match(r"^5R([0-9])$", rval, I)
@@ -142,26 +162,26 @@ def parse(pn: str, component_type: str) -> str | None:
                 else:
                     value_str = f"{value}pF"
 
-    # Tolerance: first spec letter after size (CC + 4-char package) → index 6
+    # Tolerance: first spec letter after size (CC + 4-char package) → index 6.
+    # B/C/D carry the class-1 absolute pF tolerance; Z is Y5V +80/-20%.
     tol = tol_map.get(pn[6], "") if len(pn) > 6 else ""
     if not tol:
-        tlm = search(r"([FGJKM])(?:[0-9A-Z]*)$", pn, I)
+        tlm = search(r"([BCDFGJKMZ])(?:[0-9A-Z]*)$", pn, I)
         tol = tol_map.get(tlm.group(1), "") if tlm else ""
 
-    parts = []
-    if size:
-        parts.append(size)
-    if value_str:
-        parts.append(value_str)
-    if voltage:
-        parts.append(voltage)
+    # A valid Yageo cap carries both its capacitance and its rated voltage; do
+    # not emit a bare package+dielectric fragment as if it were a part value.
+    if not value_str or not voltage:
+        return None
+
+    parts = [size, value_str, voltage]
     if temp:
-        # NP0/NPO/COG are the same class-1 dielectric; the repo writes C0G.
+        # NPO/COG are the same class-1 dielectric; the repo writes C0G.
         parts.append(canonicalize_cap_dielectric(temp))
     if tol:
         parts.append(tol)
 
-    return "_".join(parts) if parts else None
+    return "_".join(parts)
 
 
 def format_example(pn: str) -> str:

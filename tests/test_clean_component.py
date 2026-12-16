@@ -408,7 +408,7 @@ def test_vendor_pn_list_does_not_fall_back_to_regex():
     pn_original.load_converters()
     cfg = clean_component.CleanConfig()
     cases = {
-        "RC0402-JR-07510RL": ("RES", "51R"),
+        "RC0402-JR-07510RL": ("RES", "510R"),
         # 2R20 and 2R2 are the same 2.2 ohm; the shared decoder normalises the
         # trailing zero so the two spellings clean identically (RM06JTN-2R2
         # below is the same check from the other vendor).

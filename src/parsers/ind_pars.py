@@ -11,11 +11,11 @@ from __future__ import annotations
 from typing import Dict, Optional, Tuple
 
 from clean_types import CleanConfig, default_clean_config
-from parsers.bom_text_utils import normalize_for_regex_parsing
+from parsers.bom_text_utils import normalize_for_regex_parsing, tokenize_bom_spec
 from parsers.chip_tokens import match_package_token
 from parsers.formatting import format_inductor_fields, inductor_pack_guess
 from parsers.inferit_pars import parse_inferit_inductor
-from parsers.regex_api import I, compile, match, split, sub
+from parsers.regex_api import I, compile, match, sub
 from parsers.registry import ParserModuleInfo, register_parser_module
 
 PARSER_GUI_NAME = "Inductor — PnP token regex"
@@ -31,10 +31,9 @@ _PL_JOIN_HEAD = compile(
 
 
 def _inductor_spec_parts(spec: str) -> list[str]:
-    s = str(spec).strip()
-    if s.upper().startswith("PL_"):
-        return [p for p in s.split("_") if p]
-    return [p.strip() for p in split(r"[+]", s) if p.strip()]
+    # PnP lines use '+', BOM descriptions use spaces; tokenize_bom_spec covers
+    # both (and PL_-underscored joins) so spec tokens never become one blob.
+    return tokenize_bom_spec(str(spec).strip())
 
 
 def try_parse_pl_join_inductor_fields(
@@ -85,23 +84,29 @@ def parse_inductor_token_fields(
         pack_tok = match_package_token(part)
         if pack_tok:
             package = pack_tok
-        elif (
+        if (
             "V" in part.upper()
             and any(c.isdigit() for c in part)
             and "A" not in part.upper()
         ):
             continue
+        elif match(
+            r"^[\d.]+\s*(?:(?:m|k)?[Ωω]|(?:m|k)?ohms?)\s*(?:max)?$",
+            part,
+            I,
+        ):
+            # Keep lowercase milli and Ω for the template (47mΩMax → 47mΩ).
+            dcr = sub(r"(?i)max$", "", sub(r"\s+", "", part))
         elif (
             "A" in part.upper()
             and any(c.isdigit() for c in part)
-            and "Ω" not in part.upper()
+            and "Ω" not in part
+            and not match(r"^[\d.]+\s*(?:(?:m|k)?[Ωω]|(?:m|k)?ohms?)$", part, I)
         ):
             imax = part.upper().replace(" ", "")
-        elif "mΩ" in part.upper() or "mohm" in part.upper():
-            dcr = sub(r"\s+", "", part).upper().replace("MAX", "")
         elif "%" in part:
             tol = part.replace("%", "").replace("±", "")
-            if tol and tol != "30":
+            if tol:
                 tolerance = f"{tol}%"
         elif match(r"^[\d\.]+(U|N|P)?H$", part, I):
             value = part.upper().replace(" ", "")

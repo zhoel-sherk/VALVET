@@ -165,6 +165,10 @@ def normalize_res_ohm_value(
             body = "0"
         return f"{body}R" if include_ohm_r_suffix else body
     s = compact.upper()
+    # «10 OHM», «4K7OHM», «1MOHM»: strip the word OHM; m/M/K before it already
+    # carry the magnitude (lowercase mile-ohm was handled above).
+    if s.endswith("OHM"):
+        s = s[:-3] or "0"
     if s.endswith(("K", "M")):
         return s
     m_plain_r = fullmatch(r"([0-9]+(?:\.[0-9]+)?)R", s)
@@ -368,11 +372,19 @@ def tokenize_bom_spec(spec: str) -> list[str]:
     if match(r"^(RES|MLCC|CAP|PL)_", s, I):
         parts = [p.strip() for p in s.split("_") if p.strip()]
         return _restore_dimension_stackups(parts, stacks)
+    if search(r"\s", s):
+        # BOM descriptions are whitespace-separated; a leading '+' on a
+        # tolerance/value token (``+30%``, ``+0.25pF``) is a sign, not a field
+        # separator. Split whitespace first, then any remaining '+' joins.
+        parts = []
+        for token in split(r"\s+", s):
+            for piece in token.split("+"):
+                piece = piece.strip()
+                if piece:
+                    parts.append(piece)
+        return _restore_dimension_stackups(parts, stacks)
     if "+" in s:
         parts = [p.strip() for p in s.split("+") if p.strip()]
-        return _restore_dimension_stackups(parts, stacks)
-    if search(r"\s", s):
-        parts = [p.strip() for p in split(r"\s+", s) if p.strip()]
         return _restore_dimension_stackups(parts, stacks)
     return _restore_dimension_stackups([s], stacks)
 
@@ -384,6 +396,8 @@ def normalize_for_regex_parsing(spec: str) -> str:
     """
     s = sub(r"\+/-", "±", str(spec).strip())
     s = sub(r"<[gG]>\s*$", "", s).strip()
+    # Micro sign / Greek mu both mean microfarad/microhenry in BOM text.
+    s = s.replace("\u00b5", "u").replace("\u03bc", "u")
     if "/" not in s:
         return s
     if search(

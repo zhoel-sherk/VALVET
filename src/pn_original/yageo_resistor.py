@@ -7,7 +7,7 @@ RC|RT + Size(4) + series letters + "-" + optional reel/version + resistance code
 Examples:
 - RC0402FR-0710KL → RES_0402_1K_1%
 - RC0603JR-074R7L → RES_0603_4.7R_5%
-- RC0603FR-07680RL → RES_0603_68R_1%
+- RC0603FR-07680RL → RES_0603_680R_1%
 
 Size codes:
 0201, 0402, 0603, 0805, 1206, 1210, 2010, 2512
@@ -36,12 +36,6 @@ _RE_MAIN = compile(
     r"^R([CT])(" + "|".join(_SIZE) + r")([A-Z]{1,2})-([0-9A-Z.]+)L?$",
     I,
 )
-
-
-def _e24_three_to_value_ohm(code3: str) -> int:
-    m = int(code3[0:2])
-    e = int(code3[2])
-    return m * (10**e)
 
 
 def _yageo_value_to_str(code: str) -> str | None:
@@ -90,26 +84,12 @@ def _yageo_value_to_str(code: str) -> str | None:
             return f"{a}.{b}R"
         return None
 
-    # 10R, 5R, 12R (literal Ω; not E24 3-digit)
-    m = match(r"^([0-9]{1,2})R$", s, I)
+    # 680R, 100R, 499R, 124R, 1001R: letter R is the decimal point, so a
+    # digits+R token is a literal ohm value (Yageo ordering guide p.2). Do not
+    # run it through the EIA/compact decoder - 100 would become 10R.
+    m = match(r"^(\d+)R$", s, I)
     if m:
-        return f"{m.group(1)}R"
-
-    # 680R, 1001R, 499R, 124R, …
-    m = match(r"^(\d{3,4})R$", s, I)
-    if m:
-        d = m.group(1)
-        if len(d) == 3:
-            e24 = _e24_three_to_value_ohm(d)
-            if e24 >= 1_000_000:
-                return f"{d[0]}{d[1]}.{d[2]}R"
-            if d[2] != "0" and e24 >= 1_000:
-                return f"{int(d)}R"
-            o = decode_ohms_suffix(d)
-            if o:
-                return o
-            return f"{int(d)}R"
-        return f"{int(d)}R"
+        return f"{int(m.group(1))}R"
 
     if s.isdigit() and len(s) in (3, 4):
         return decode_ohms_suffix(s)
