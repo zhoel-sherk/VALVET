@@ -13,6 +13,7 @@
   "tab.report": "报告",
   "tab.pcb_preview": "PCB 预览",
   "tab.machine_lib": "机器库",
+  "tab.scan": "扫描",
   "tab.settings": "设置",
   "tab.step_3d": "STEP 3D",
   "package.apply_table": "应用封装表",
@@ -280,6 +281,7 @@
   "scan.show": "Show",
   "scan.unknown_code": "CODE NOT FOUND IN BOM",
   "scan.part_missing": "PART NOT FOUND IN T-OLP",
+  "scan.ambiguous": "有歧义 — 多个料号共用此编码",
   "scan.no_export": "T-OLP export is not loaded",
   "scan.no_source": "Load BOM or run Merge first",
   "scan.no_custom": "No Custom column is mapped",
@@ -474,5 +476,11 @@
   "clean.rules_short_cap": "CAP",
   "clean.rules_short_ind": "IND",
   "clean.err_import_failed": "Import failed. Details shows the full error.",
-  "clean.err_apply_failed": "Apply failed. Details shows the full error."
+  "clean.err_apply_failed": "Apply failed. Details shows the full error.",
+  "scan.browse_file": "文件…",
+  "scan.search": "查找料号或位号",
+  "scan.search_btn": "查找",
+  "scan.search_missing": "未找到料号或位号",
+  "scan.history_export": "导出历史…",
+  "scan.reference_export": "料号→槽位表…"
 }

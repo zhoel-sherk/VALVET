@@ -85,8 +85,13 @@ def merge_dataframe_to_mmd_mercury(
             xmm, ymm = pnp_raw_xy_to_board_mm(
                 row["X"], row["Y"], pnp_xy_are_mm=pnp_xy_are_mm
             )
-            xm = mm_to_mmd_coord(xmm) if math.isfinite(xmm) else 0.0
-            ym = mm_to_mmd_coord(ymm) if math.isfinite(ymm) else 0.0
+            if not (math.isfinite(xmm) and math.isfinite(ymm)):
+                raise ValueError(
+                    f"row {i} ({ref or '?'}): non-finite X/Y "
+                    f"({row['X']!r}, {row['Y']!r}); refusing to write 0,0"
+                )
+            xm = mm_to_mmd_coord(xmm)
+            ym = mm_to_mmd_coord(ymm)
             rot = _rotation_mmd(row.get("Rotation", ""))
             value = str(row.get("Value", "") or "").strip()
             line = (

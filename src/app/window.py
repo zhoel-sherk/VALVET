@@ -71,6 +71,18 @@ def _settings_int(raw: Any, default: int = 0) -> int:
         return default
 
 
+def _coerce_window_geometry(raw: object) -> QtCore.QByteArray | None:
+    """Validated QByteArray from settings; corrupt string values are ignored."""
+    if raw is None:
+        return None
+    if isinstance(raw, QtCore.QByteArray):
+        return raw if not raw.isEmpty() else None
+    if isinstance(raw, (bytes, bytearray)):
+        ba = QtCore.QByteArray(bytes(raw))
+        return ba if not ba.isEmpty() else None
+    return None
+
+
 class MainWindow(
     MappingMixin,
     TableActionsMixin,
@@ -112,6 +124,8 @@ class MainWindow(
         self._last_report_html: str = ""
         self._last_merge_df: Optional[pd.DataFrame] = None
         self._merge_stale: bool = False
+        self._merge_xy_are_mm: bool = True
+        self._cc_gen: int = 0
         self._cc_full_df: Optional[pd.DataFrame] = None
         self._cc_user_accepted: bool = False
         self._restoring_settings: bool = False
@@ -235,8 +249,8 @@ class MainWindow(
         if exp_step:
             self._create_step_3d_tab()
         self._create_machine_library_tab()
-        self._create_settings_tab()
         self._create_scan_tab()
+        self._create_settings_tab()
 
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
 
@@ -558,16 +572,15 @@ class MainWindow(
         self._register_main_tab("machine_lib", self._machine_library_tab)
 
     def _create_scan_tab(self) -> None:
-        """Operator scan screen: present in the stack, absent from the tab bar."""
+        """Operator Scan screen as a normal main-window tab."""
         from ui.scan_tab import ScanTab
 
         self._scan_tab = ScanTab(self, settings=self._settings)
-        index = self.tabs.addTab(self._scan_tab, "Scan")
-        self._scan_tab_index = index
-        self.tabs.setTabVisible(index, False)
+        self._register_main_tab("scan", self._scan_tab)
+        self._scan_tab_index = self.tabs.indexOf(self._scan_tab)
 
     def _open_scan_tab(self) -> None:
-        """Open the hidden Scan tab from Merge and focus the barcode field."""
+        """Open Scan from Merge and focus the barcode field."""
         tab = getattr(self, "_scan_tab", None)
         if tab is None:
             return
@@ -575,12 +588,7 @@ class MainWindow(
         tab.on_shown()
 
     def _tab_index_for_persistence(self) -> int:
-        """Never persist the hidden Scan tab as the restored workspace tab."""
-        idx = self.tabs.currentIndex()
-        if idx == getattr(self, "_scan_tab_index", -1):
-            merge_idx = self._tab_index("merge")
-            return merge_idx if merge_idx >= 0 else 0
-        return idx
+        return self.tabs.currentIndex()
 
     def _on_main_tab_changed(self, idx: int) -> None:
         if (
@@ -603,6 +611,12 @@ class MainWindow(
             and hasattr(self, "_settings_pages")
         ):
             self._settings_pages.on_shown()
+        if (
+            0 <= idx < len(self._tab_keys_in_order)
+            and self._tab_keys_in_order[idx] == "scan"
+            and hasattr(self, "_scan_tab")
+        ):
+            self._scan_tab.on_shown()
 
     def _pcb_preview_merge_bridge_kwargs(self) -> Optional[dict]:
         self._sync_merge_df_from_model()
@@ -796,14 +810,9 @@ class MainWindow(
             w = ProjectConsoleWindow(console=self.console, parent=self)
             w.setWindowTitle(self.ui_tr("project.console"))
             raw = self._settings.value("ui/console_window_geometry")
-            if raw is not None:
-                ba = (
-                    raw
-                    if isinstance(raw, QtCore.QByteArray)
-                    else QtCore.QByteArray(bytes(raw))
-                )
-                if not ba.isEmpty():
-                    w.restoreGeometry(ba)
+            ba = _coerce_window_geometry(raw)
+            if ba is not None:
+                w.restoreGeometry(ba)
             self._console_window = w
         w.show()
         w.raise_()
@@ -859,9 +868,6 @@ class MainWindow(
         s = self._settings
         idx = _settings_int(s.value("ui/main_tab_index", 0), default=0)
         idx = max(0, min(idx, self.tabs.count() - 1))
-        if idx == getattr(self, "_scan_tab_index", -1):
-            merge_idx = self._tab_index("merge")
-            idx = merge_idx if merge_idx >= 0 else 0
         self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(idx)
         self.tabs.blockSignals(False)
@@ -886,12 +892,8 @@ class MainWindow(
             return
         self._session_geometry_restored = True
         raw = self._settings.value("ui/main_window_geometry")
-        if raw is None:
-            return
-        ba = (
-            raw if isinstance(raw, QtCore.QByteArray) else QtCore.QByteArray(bytes(raw))
-        )
-        if ba.isEmpty():
+        ba = _coerce_window_geometry(raw)
+        if ba is None:
             return
         self.restoreGeometry(ba)
         self._clamp_window_to_screen()
@@ -910,11 +912,34 @@ class MainWindow(
         y = max(avail.top(), min(geo.y(), avail.bottom() - h + 1))
         self.setGeometry(x, y, w, h)
 
+    def _wait_for_background_threads(self) -> None:
+        """Wait for every QThread parented in the window tree before Qt destroys
+        it; destroying a running QThread aborts the process."""
+        try:
+            threads = list(self.findChildren(QtCore.QThread))
+        except RuntimeError:
+            return
+        for t in threads:
+            try:
+                if t.isRunning():
+                    t.wait()
+            except RuntimeError:
+                pass
+
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         """Persist active profile snapshot (widgets only; no BOM/PnP file paths)."""
         if hasattr(self, "_scan_tab"):
             self._scan_tab.wait_for_export_load()
         try:
+            # Flush pending autosave before the process exits: the 1.5 s debounce
+            # timer used to be killed with the window, losing the last edits.
+            if hasattr(self, "_autosave_timer"):
+                self._autosave_timer.stop()
+            if hasattr(self, "_autosave_dirty_working_copies") and (
+                getattr(self, "_bom_dirty", False) or getattr(self, "_pnp_dirty", False)
+            ):
+                self._autosave_dirty_working_copies()
+            self._wait_for_background_threads()
             self._save_window_layout_settings()
             if hasattr(self, "_save_full_profile_snapshot"):
                 self._save_full_profile_snapshot()

@@ -22,10 +22,30 @@ _BOT_TOKENS = frozenset(
         "bot",
         "bottom",
         "bottomlayer",
+        "bottom layer",
         "mirror",
+        "back",
+        "backlayer",
+        "back layer",
+        "backside",
+        "b.cu",
+        "bcu",
     )
 )
-_TOP_TOKENS = frozenset(("t", "top", "toplayer"))
+_TOP_TOKENS = frozenset(
+    (
+        "t",
+        "top",
+        "toplayer",
+        "top layer",
+        "topside",
+        "front",
+        "frontlayer",
+        "front layer",
+        "f.cu",
+        "fcu",
+    )
+)
 
 
 def display_layer_value(value: Any) -> str:
@@ -54,12 +74,25 @@ def select_merge_layer_defaults(
         return None, None
     top = next((v for v in values if is_top_layer_token(v)), None)
     bot = next((v for v in values if is_bot_layer_token(v)), None)
-    if top is None and "None" in values:
-        top = "None"
+    if top is None and bot is None:
+        # Unknown naming: never infer sides by position (that swapped
+        # F.Cu/B.Cu and Front/Back). First value is Top, "None" is preferred
+        # when present as the empty-layer bucket.
+        top = "None" if "None" in values else values[0]
+    elif top is None:
+        top = (
+            "None"
+            if "None" in values and bot != "None"
+            else next((v for v in values if v != bot), values[0])
+        )
     if bot is None:
         bot = next((v for v in values if v != top), None)
-    if top is None:
-        top = next((v for v in values if v != bot), values[0])
+        if (
+            bot is None
+            and top != "None"
+            and not (is_top_layer_token(str(top)) or is_bot_layer_token(str(top)))
+        ):
+            bot = top
     return top, bot
 
 

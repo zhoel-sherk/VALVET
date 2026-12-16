@@ -13,6 +13,7 @@
   "tab.report": "Report",
   "tab.pcb_preview": "PCB Preview",
   "tab.machine_lib": "Machine lib",
+  "tab.scan": "Scan",
   "tab.settings": "Settings",
   "tab.step_3d": "Step 3D",
   "package.apply_table": "Apply package table",
@@ -280,6 +281,7 @@
   "scan.show": "Show",
   "scan.unknown_code": "CODE NOT FOUND IN BOM",
   "scan.part_missing": "PART NOT FOUND IN T-OLP",
+  "scan.ambiguous": "AMBIGUOUS — several parts share this code",
   "scan.no_export": "T-OLP export is not loaded",
   "scan.no_source": "Load BOM or run Merge first",
   "scan.no_custom": "No Custom column is mapped",
@@ -474,5 +476,11 @@
   "clean.rules_short_cap": "CAP",
   "clean.rules_short_ind": "IND",
   "clean.err_import_failed": "Import failed. Details shows the full error.",
-  "clean.err_apply_failed": "Apply failed. Details shows the full error."
+  "clean.err_apply_failed": "Apply failed. Details shows the full error.",
+  "scan.browse_file": "File…",
+  "scan.search": "Find part or Ref",
+  "scan.search_btn": "Find",
+  "scan.search_missing": "NO PART OR REF MATCH",
+  "scan.history_export": "Export history…",
+  "scan.reference_export": "Part → slot sheet…"
 }

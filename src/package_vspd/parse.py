@@ -207,6 +207,11 @@ def _klc_hit(text: str) -> VspdHit | None:
     if fam == "SOIC" and pins == 14:
         return VspdHit("SOIC-14", "klc", (), "kicad")
     if fam == "SOT" and pins == 23:
+        # SOT-23-5 / SOT-23-6 must fall through to _sot_sod_hit, not collapse
+        # to the 3-pin SOT-23 (the regex matched the "SOT-23" prefix).
+        after = text[m.end() :]
+        if regex_api.match(r"^[\s_-]*[5-8]\b", after, regex_api.I):
+            return None
         return VspdHit("SOT-23", "klc", (), "kicad")
     if fam == "MSOP" and pins == 8:
         return VspdHit("MSOP-8", "klc", (), "kicad")
@@ -307,15 +312,21 @@ def _chip_hit(text: str) -> VspdHit | None:
     met = _METRIC_EIA.search(text)
     if met:
         d = met.group(1)
-        lx, wy = int(d[:2]), int(d[2:])
-        if lx == 10 and wy == 5:
-            return VspdHit("CHIP-0402", "metric-eia", (), "metric")
-        if lx == 16 and wy == 8:
-            return VspdHit("CHIP-0603", "metric-eia", (), "metric")
-        if lx == 20 and wy == 12:
-            return VspdHit("CHIP-0805", "metric-eia", (), "metric")
-        if lx == 32 and wy == 16:
-            return VspdHit("CHIP-1206", "metric-eia", (), "metric")
+        # Metric EIA 0402/0603 are sub-1mm; 1005..3216 are the usual ones.
+        metric_to_imperial = {
+            "0402": "01005",
+            "0603": "0201",
+            "1005": "0402",
+            "1608": "0603",
+            "2012": "0805",
+            "3216": "1206",
+        }
+        mapped = metric_to_imperial.get(d)
+        if mapped:
+            return VspdHit(f"CHIP-{mapped}", "metric-eia", (), "metric")
+        # A CAPC/RESC/INDC code is metric by definition: do not fall through to
+        # the imperial substring scan and misread CAPC0402 as 8x-larger 0402.
+        return None
     for code in sorted(_CHIP_IMPERIAL, key=len, reverse=True):
         if code == "1005":
             continue

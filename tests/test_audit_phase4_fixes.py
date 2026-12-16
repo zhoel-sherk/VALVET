@@ -434,24 +434,33 @@ def test_4_14_stale_generation_still_discards() -> None:
 
 
 def test_4_15_clean_apply_has_no_dead_branch() -> None:
-    """5.3.3: the `df.columns` probe was dead - all branches returned one constant."""
-    node = _func_ast("services.clean_apply", "_resolve_clean_target_column")
+    """5.3.3 + 2026-12 audit: lowercase ``comment`` source keeps its own column."""
+    node = _func_ast("services.clean_apply", "resolve_clean_target_column")
     text = ast.unparse(node)
-    assert "in df.columns" not in text
-    assert text.count("return") == 2  # replace_source path + the shared constant
+    assert "if target != source_column" in text
+    assert "clean_comment" in text
+    assert text.count("return") == 3
 
 
 def test_4_15_clean_target_column_resolution_behaviour() -> None:
-    from services.clean_apply import _resolve_clean_target_column
+    from services.clean_apply import resolve_clean_target_column
 
     df = pd.DataFrame({"Comment": ["a"], "comment": [""]})
-    assert _resolve_clean_target_column(df, "Comment", replace_source=True) == "Comment"
+    assert resolve_clean_target_column(df, "Comment", replace_source=True) == "Comment"
+    assert resolve_clean_target_column(df, "Comment", replace_source=False) == "comment"
+    # A BOM header literally named `comment` (lowercase) must not be overwritten.
     assert (
-        _resolve_clean_target_column(df, "Comment", replace_source=False) == "comment"
+        resolve_clean_target_column(df, "comment", replace_source=False)
+        == "clean_comment"
+    )
+    df2 = pd.DataFrame({"comment": ["a"], "clean_comment": ["old"]})
+    assert (
+        resolve_clean_target_column(df2, "comment", replace_source=False)
+        == "clean_comment_2"
     )
     # Even with no comment column at all - the caller creates it.
     assert (
-        _resolve_clean_target_column(
+        resolve_clean_target_column(
             pd.DataFrame({"Part": ["a"]}), "Part", replace_source=False
         )
         == "comment"

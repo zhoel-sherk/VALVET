@@ -538,6 +538,9 @@ class MergeTabMixin:
             if idx >= 0:
                 self.tabs.setCurrentIndex(idx)
 
+    def _invalidate_cross_check(self) -> None:
+        self._cc_gen = int(getattr(self, "_cc_gen", 0)) + 1
+
     def _run_cross_check(self) -> None:
         t = self._cc_thread
         if t is not None:
@@ -554,22 +557,40 @@ class MergeTabMixin:
         if not proc:
             return
         self.processor = proc
+        self._invalidate_cross_check()
+        gen = self._cc_gen
         self.btn_cross_check.setEnabled(False)
         self._cc_thread = CrossCheckThread(proc, self)
+        self._cc_thread.cross_gen = gen
         self._cc_thread.result_ready.connect(self._on_cross_check_finished)
         self._cc_thread.finished.connect(self._on_cross_check_thread_finished)
         self._cc_thread.start()
 
     def _on_cross_check_thread_finished(self) -> None:
         """Clear reference before deleteLater so we never call methods on a deleted QThread."""
-        self.btn_cross_check.setEnabled(True)
-        t = self._cc_thread
-        self._cc_thread = None
+        sender = self.sender()
+        current = self._cc_thread
+        t = sender if sender is not None else current
+        if current is t:
+            self._cc_thread = None
+            self.btn_cross_check.setEnabled(True)
         if t is not None:
-            t.wait(5000)
-            t.deleteLater()
+            try:
+                t.wait(5000)
+                t.deleteLater()
+            except RuntimeError:
+                pass
 
     def _on_cross_check_finished(self, result: Any, err: str) -> None:
+        sender = self.sender()
+        gen = getattr(sender, "cross_gen", None)
+        if gen is not None and gen != getattr(self, "_cc_gen", gen):
+            self._log(
+                f"Discarding stale Cross-check result (gen {gen}, current "
+                f"{self._cc_gen})",
+                "warning",
+            )
+            return
         if err:
             self._hide_merge_cross_check_ok_banner()
             self._log(f"Cross-check error: {err}", "error")
@@ -648,6 +669,21 @@ class MergeTabMixin:
             self._last_report_html = ""
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
+    def _refuse_stale_merge(self, action: str) -> bool:
+        """Block export/Replace/Find package when BOM/PnP changed after Merge."""
+        if not (
+            bool(getattr(self, "_merge_stale", False))
+            and self._last_merge_df is not None
+            and not self._last_merge_df.empty
+        ):
+            return False
+        self._log(
+            f"Cannot {action}: the Merge result is stale (BOM/PnP/mapping "
+            "changed after Merge) — run Merge again first",
+            "warning",
+        )
+        return True
+
     def _run_merge(self) -> None:
         self._log("Running merge...", "info")
         try:
@@ -659,6 +695,7 @@ class MergeTabMixin:
             merged = self.processor.merge_bom_pnp(include_dnp=include_dnp)
             self._last_merge_df = merged
             self._merge_stale = False
+            self._merge_xy_are_mm = self._pnp_xy_stored_in_mm()
             self.merge_model.update_dataframe(merged)
             self._update_merge_layer_export_controls()
             self._log(
@@ -668,6 +705,9 @@ class MergeTabMixin:
             self._warn_merge_missing_from_bom(include_dnp)
             self._warn_designator_issues()
             self._refresh_pcb_preview_from_ui(force=False)
+            scan = getattr(self, "_scan_tab", None)
+            if scan is not None and hasattr(scan, "on_sources_changed"):
+                scan.on_sources_changed()
         except SMTProcessorError as e:
             self._log(f"Merge error: {e}", "error")
             self._last_merge_df = None
@@ -716,6 +756,8 @@ class MergeTabMixin:
         )
 
     def _replace_pnp_from_merge(self) -> None:
+        if self._refuse_stale_merge("Replace PnP"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log("No merge data to replace PnP — run Merge first", "warning")
             QtWidgets.QMessageBox.warning(
@@ -753,6 +795,8 @@ class MergeTabMixin:
         self._hide_merge_cross_check_ok_banner()
 
     def _find_package(self) -> None:
+        if self._refuse_stale_merge("Find package"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log(self.ui_tr("package.find_need_merge"), "warning")
             QtWidgets.QMessageBox.warning(
@@ -941,6 +985,8 @@ class MergeTabMixin:
         return self._last_merge_df.loc[mask].copy()
 
     def _export_merge_layer(self, side: str) -> None:
+        if self._refuse_stale_merge(f"Export {side.upper()} CSV"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log("No merge data to export — run Merge first", "warning")
             return
@@ -980,6 +1026,8 @@ class MergeTabMixin:
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
     def _export_merge_layer_mmd(self, side: str) -> None:
+        if self._refuse_stale_merge(f"Export {side.upper()} MMD"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log("No merge data to export — run Merge first", "warning")
             return
@@ -1019,7 +1067,10 @@ class MergeTabMixin:
                     "info",
                 )
             text = merge_dataframe_to_mmd_mercury(
-                out_df, pnp_xy_are_mm=self._pnp_xy_stored_in_mm()
+                out_df,
+                pnp_xy_are_mm=bool(
+                    getattr(self, "_merge_xy_are_mm", self._pnp_xy_stored_in_mm())
+                ),
             )
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
@@ -1032,6 +1083,8 @@ class MergeTabMixin:
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
     def _save_merge_csv(self) -> None:
+        if self._refuse_stale_merge("save merged CSV"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log("No merge data to save — run Merge first", "warning")
             return
@@ -1056,6 +1109,8 @@ class MergeTabMixin:
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
     def _save_merge_excel(self) -> None:
+        if self._refuse_stale_merge("save merged Excel"):
+            return
         if self._last_merge_df is None or self._last_merge_df.empty:
             self._log("No merge data to save — run Merge first", "warning")
             return

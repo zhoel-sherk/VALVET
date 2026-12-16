@@ -327,10 +327,15 @@ class FilesMixin:
                 )
             QtCore.QTimer.singleShot(0, self._save_bom_tab_settings_to_disk)
             self._merge_stale = True
+            if hasattr(self, "_invalidate_cross_check"):
+                self._invalidate_cross_check()
             self._hide_merge_cross_check_ok_banner()
             self._register_session_link()
             if hasattr(self, "_mark_clean_preview_stale"):
                 self._mark_clean_preview_stale()
+            scan = getattr(self, "_scan_tab", None)
+            if scan is not None and hasattr(scan, "on_sources_changed"):
+                scan.on_sources_changed()
         except SMTProcessorError as e:
             self._log(f"Error loading BOM: {e}", "error")
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
@@ -347,16 +352,19 @@ class FilesMixin:
         try:
             p_secondary = (self._pnp_secondary_path or "").strip()
             dual = bool(p_secondary and os.path.isfile(p_secondary))
-            if dual or force_original:
+            primary = (path or "").strip()
+            # The composite identity is what autosave uses for a merged two-file
+            # PnP; dual reloads must restore it too instead of silently skipping.
+            pnp_identity = (
+                primary + "\n+pnp_merge:\n" + p_secondary if dual else primary
+            )
+            if force_original:
                 recovered = None
             else:
-                recovered = self._recover_snapshot_choice(path, "pnp")
+                recovered = self._recover_snapshot_choice(pnp_identity, "pnp")
             if isinstance(recovered, str) and recovered == "cancel":
                 return
-            if isinstance(recovered, pd.DataFrame):
-                pnp_settings_key = path
-            else:
-                pnp_settings_key = self._pnp_snapshot_identity_path()
+            pnp_settings_key = pnp_identity
             if not isinstance(recovered, pd.DataFrame):
                 self._restore_pnp_tab_load_params(pnp_settings_key)
             sep = self.pnp_separator.currentText()
@@ -444,8 +452,13 @@ class FilesMixin:
                 )
             QtCore.QTimer.singleShot(0, self._save_pnp_tab_settings_to_disk)
             self._merge_stale = True
+            if hasattr(self, "_invalidate_cross_check"):
+                self._invalidate_cross_check()
             self._hide_merge_cross_check_ok_banner()
             self._register_session_link()
+            scan = getattr(self, "_scan_tab", None)
+            if scan is not None and hasattr(scan, "on_sources_changed"):
+                scan.on_sources_changed()
         except SMTProcessorError as e:
             self._log(f"Error loading PnP: {e}", "error")
             QtWidgets.QMessageBox.critical(self, "Error", str(e))
@@ -504,6 +517,8 @@ class FilesMixin:
         else:
             return
         self._merge_stale = True
+        if hasattr(self, "_invalidate_cross_check"):
+            self._invalidate_cross_check()
         if autosave:
             self._autosave_timer.start(1500)
 

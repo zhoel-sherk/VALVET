@@ -48,6 +48,7 @@ DEFAULT_TAB_ORDER: tuple[str, ...] = (
     "pcb_preview",
     "step_3d",
     "machine_lib",
+    "scan",
     "settings",
 )
 
