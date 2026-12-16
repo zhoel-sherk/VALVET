@@ -14,6 +14,7 @@ sys.path.insert(
 
 from parsers.tolp_export import TolpExport, TolpFeeder  # noqa: E402
 from services.scan_match import (  # noqa: E402
+    STATE_AMBIGUOUS,
     STATE_OK,
     STATE_PART_MISSING,
     STATE_UNKNOWN_CODE,
@@ -76,14 +77,15 @@ def test_index_uses_custom_cell_semantics_for_pandas_values() -> None:
         {"Custom 1": 0, "Value": "ZERO_1", "Ref": "R0"},
     ]
     index = build_code_index(rows, "Custom 1", ["Value"])
-    assert list(index) == ["0", "100001"]
+    assert list(index) == ["100001"]
     assert index["100001"][0].refs == ()
 
 
 def test_resolve_returns_every_slot_sorted() -> None:
     index = build_code_index(ROWS, "Custom 1", ("Value", "Comment"))
     result = resolve_scan("IN-00004594", index, _export())
-    assert result.state == STATE_OK
+    # One part on two feeders is not a single safe answer.
+    assert result.state == STATE_AMBIGUOUS
     assert [(f.machine, f.side, f.slot) for f in result.feeders] == [
         ("M1", "Rear", 18),
         ("M3", "Front", 44),
@@ -111,7 +113,7 @@ def test_same_code_returns_every_duplicate_feeder() -> None:
 def test_scan_input_is_trimmed() -> None:
     index = build_code_index(ROWS, "Custom 1", ("Value", "Comment"))
     result = resolve_scan("  IN-00004594 \r\n", index, _export())
-    assert result.state == STATE_OK
+    assert result.state == STATE_AMBIGUOUS
 
 
 def test_unknown_code_is_reported() -> None:

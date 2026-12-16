@@ -22,10 +22,13 @@ def _reset(main_window) -> None:
     tab._export_dir = ""
     tab.folder_edit.setText("")
     tab.history_list.clear()
+    tab._history_rows.clear()
     tab.code_label.setText("")
     tab.part_label.setText("")
     tab.places_label.setText("")
     tab.hint_label.setText("")
+    tab.scan_edit.clear()
+    tab.search_edit.clear()
 
 
 def _merge_df() -> pd.DataFrame:
@@ -49,11 +52,12 @@ def _export() -> TolpExport:
     )
 
 
-def test_scan_tab_is_not_in_the_tab_bar(main_window) -> None:
+def test_scan_tab_is_a_normal_visible_tab(main_window) -> None:
     idx = main_window.tabs.indexOf(main_window._scan_tab)
     assert idx >= 0
-    assert not main_window.tabs.isTabVisible(idx)
-    assert idx >= len(main_window._tab_keys_in_order)
+    assert main_window.tabs.isTabVisible(idx)
+    assert "scan" in main_window._tab_keys_in_order
+    assert idx < len(main_window._tab_keys_in_order)
 
 
 def test_merge_has_a_scan_button(main_window) -> None:
@@ -247,3 +251,62 @@ def test_scan_strings_refresh_on_language_change(main_window) -> None:
         assert "Экран оператора" in main_window.btn_scan.toolTip()
     finally:
         main_window._apply_ui_language("en", save=False)
+
+
+def test_scan_manual_search_and_exports(main_window, tmp_path) -> None:
+    _reset(main_window)
+    tab = main_window._scan_tab
+    main_window.merge_model.update_dataframe(_merge_df())
+    tab._export = _export()
+    tab._refresh_sources()
+
+    tab.search_edit.setText("10k")
+    tab._on_search()
+    assert "M1" in tab.places_label.text()
+    assert "M3" in tab.places_label.text()
+    assert tab.history_rows()[-1]["state"] == "ambiguous"
+    tab.search_edit.setText("R1")
+    tab._on_search()
+    assert "M1" in tab.places_label.text()
+    tab.search_edit.setText("no-such-part")
+    tab._on_search()
+    assert tab.places_label.text() == tab._tr("scan.search_missing")
+
+    hist = tmp_path / "history.csv"
+    tab.export_history_csv(hist)
+    text = hist.read_text(encoding="utf-8-sig")
+    assert "Query" in text and "no-such-part" in text
+
+    ref = tmp_path / "reference.csv"
+    tab.export_reference_sheet_csv(ref)
+    ref_text = ref.read_text(encoding="utf-8-sig")
+    assert "0201_10K_1%" in ref_text
+    assert "M1" in ref_text and "18" in ref_text
+    assert "DECANS2" in ref_text
+
+
+def test_scan_export_identity_and_bom_change_clear_result(main_window) -> None:
+    _reset(main_window)
+    tab = main_window._scan_tab
+    selected = r"C:\jobs\job.mfb"
+    tab._set_export_dir(selected)
+    tab._export = _export()
+    tab._export_loaded(_export(), "", keep_index=False)
+    assert tab.folder_edit.text() == selected
+    assert "job.mfb" in tab.source_status.text()
+    assert "DECANS2" in tab.source_status.text()
+    assert "M1" in tab.source_status.text()
+
+    bom = pd.DataFrame([["IN-00004594", "0201_10K_1%", "R1"]], columns=["0", "1", "2"])
+    main_window._bom_df = bom
+    main_window.bom_model.update_dataframe(bom)
+    main_window._fill_bom_combos(preserved_roles=["Custom", "Comment", "REF"])
+    tab._refresh_sources()
+    tab.scan_edit.setText("IN-00004594")
+    tab._on_scan()
+    assert tab.places_label.text()
+
+    main_window._on_bom_col_mapping_changed(0, "Custom")
+    assert tab.places_label.text() == ""
+    assert tab.code_label.text() == ""
+    assert tab._last_scanned_code == ""

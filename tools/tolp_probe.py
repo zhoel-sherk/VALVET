@@ -4,7 +4,8 @@ Reads ``.mfb`` (machine feeder base) first and falls back to ``.eoj`` + ``.PCB``
 
 Usage:
     python tools/tolp_probe.py C:\\PCB
-    python tools/tolp_probe.py C:\\PCB --json
+    python tools/tolp_probe.py C:\\PCB\\mb_top.mfb --json
+    python tools/tolp_probe.py C:\\PCB\\feeders.csv --json
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from parsers.tolp_export import TolpExportError, load_tolp_export  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "folder", help="Folder with the .eoj and per-machine .PCB files"
+        "folder",
+        help="T-OLP export folder, .mfb/.csv/.PCB/.eoj file",
     )
     parser.add_argument("--json", action="store_true", help="Machine-readable output")
     parser.add_argument(
@@ -45,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "folder": str(export.folder),
+                    "source": export.source,
                     "machines": export.machines,
                     "warnings": list(export.warnings),
                     "feeders": [

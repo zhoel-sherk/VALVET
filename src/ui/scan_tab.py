@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -11,6 +12,7 @@ from app.workers import TolpExportLoadThread
 from parsers.tolp_export import TolpExport
 from services.column_mapping import pick_merge_pn_column
 from services.scan_match import (
+    STATE_AMBIGUOUS,
     STATE_OK,
     STATE_PART_MISSING,
     STATE_UNKNOWN_CODE,
@@ -18,6 +20,7 @@ from services.scan_match import (
     build_code_index,
     normalize_code,
     resolve_scan,
+    search_scan,
 )
 from ui.chrome import action_button, switch_checkbox
 
@@ -51,6 +54,9 @@ class ScanTab(QtWidgets.QWidget):
         self._export_dir = ""
         self._load_thread: Optional[TolpExportLoadThread] = None
         self._places_error = False
+        self._last_scanned_code = ""
+        self._export_load_error = False
+        self._history_rows: list[dict[str, str]] = []
 
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 10)
@@ -67,6 +73,9 @@ class ScanTab(QtWidgets.QWidget):
         self.btn_browse = action_button(self._tr("scan.browse"))
         self.btn_browse.clicked.connect(self._browse_folder)
         source_row.addWidget(self.btn_browse)
+        self.btn_browse_file = action_button(self._tr("scan.browse_file"))
+        self.btn_browse_file.clicked.connect(self._browse_file)
+        source_row.addWidget(self.btn_browse_file)
         self.btn_reload = action_button(self._tr("scan.reload"))
         self.btn_reload.clicked.connect(self._reload_export)
         source_row.addWidget(self.btn_reload)
@@ -111,6 +120,18 @@ class ScanTab(QtWidgets.QWidget):
         self.btn_show.clicked.connect(self._on_scan)
         input_row.addWidget(self.btn_show)
         root.addLayout(input_row)
+
+        search_row = QtWidgets.QHBoxLayout()
+        search_row.setSpacing(6)
+        self.search_edit = QtWidgets.QLineEdit()
+        self.search_edit.setPlaceholderText(self._tr("scan.search"))
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.returnPressed.connect(self._on_search)
+        search_row.addWidget(self.search_edit, 1)
+        self.btn_search = action_button(self._tr("scan.search_btn"))
+        self.btn_search.clicked.connect(self._on_search)
+        search_row.addWidget(self.btn_search)
+        root.addLayout(search_row)
 
         body = QtWidgets.QHBoxLayout()
         body.setSpacing(12)
@@ -157,8 +178,14 @@ class ScanTab(QtWidgets.QWidget):
         self.history_list.setAlternatingRowColors(True)
         history_l.addWidget(self.history_list, 1)
         self.btn_clear_history = action_button(self._tr("scan.clear"))
-        self.btn_clear_history.clicked.connect(self.history_list.clear)
+        self.btn_clear_history.clicked.connect(self._clear_history)
         history_l.addWidget(self.btn_clear_history)
+        self.btn_export_history = action_button(self._tr("scan.history_export"))
+        self.btn_export_history.clicked.connect(self._export_history_dialog)
+        history_l.addWidget(self.btn_export_history)
+        self.btn_reference_sheet = action_button(self._tr("scan.reference_export"))
+        self.btn_reference_sheet.clicked.connect(self._export_reference_dialog)
+        history_l.addWidget(self.btn_reference_sheet)
         body.addWidget(self.history_box, 1)
         root.addLayout(body, 1)
 
@@ -181,14 +208,19 @@ class ScanTab(QtWidgets.QWidget):
     def refresh_static_texts(self) -> None:
         self.folder_label.setText(self._tr("scan.folder"))
         self.btn_browse.setText(self._tr("scan.browse"))
+        self.btn_browse_file.setText(self._tr("scan.browse_file"))
         self.btn_reload.setText(self._tr("scan.reload"))
         self.custom_label.setText(self._tr("scan.custom"))
         self.font_label.setText(self._tr("scan.font"))
         self.swap_check.setText(self._tr("scan.swap"))
         self.scan_edit.setPlaceholderText(self._tr("scan.input"))
         self.btn_show.setText(self._tr("scan.show"))
+        self.search_edit.setPlaceholderText(self._tr("scan.search"))
+        self.btn_search.setText(self._tr("scan.search_btn"))
         self.history_box.setTitle(self._tr("scan.history"))
         self.btn_clear_history.setText(self._tr("scan.clear"))
+        self.btn_export_history.setText(self._tr("scan.history_export"))
+        self.btn_reference_sheet.setText(self._tr("scan.reference_export"))
 
     # -------------------------------------------------------------- settings
     def _restore_settings(self) -> None:
@@ -247,6 +279,19 @@ class ScanTab(QtWidgets.QWidget):
         self._set_export_dir(path)
         self._load_export(path)
 
+    def _browse_file(self) -> None:
+        start = self._export_dir or str(Path.home())
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            self._tr("scan.folder"),
+            start,
+            "T-OLP export (*.mfb *.csv *.PCB *.eoj);;All (*)",
+        )
+        if not path:
+            return
+        self._set_export_dir(path)
+        self._load_export(path)
+
     def _set_export_dir(self, path: str) -> None:
         self._export_dir = path
         self.folder_edit.setText(path)
@@ -261,6 +306,10 @@ class ScanTab(QtWidgets.QWidget):
     def _load_export(self, path: str, *, keep_index: bool = False) -> None:
         if self._load_thread is not None:
             return
+        # Never leave a previous export's slot visible while the new one loads.
+        self._clear_scan_result()
+        self._export_load_error = False
+        self._set_export_dir(path)
         self._set_export_loading(True)
         thread = TolpExportLoadThread(path, not self.swap_check.isChecked(), self)
         self._load_thread = thread
@@ -276,6 +325,7 @@ class ScanTab(QtWidgets.QWidget):
     def _set_export_loading(self, loading: bool) -> None:
         for widget in (
             self.btn_browse,
+            self.btn_browse_file,
             self.btn_reload,
             self.swap_check,
             self.scan_edit,
@@ -290,23 +340,49 @@ class ScanTab(QtWidgets.QWidget):
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
 
+    def _clear_scan_result(self) -> None:
+        self.code_label.setText("")
+        self.part_label.setText("")
+        self._set_places("", error=False)
+        self.hint_label.setText("")
+
+    def on_sources_changed(self) -> None:
+        """BOM/mapping/Merge changed: never keep an old slot answer visible."""
+        self._last_scanned_code = ""
+        self._clear_scan_result()
+        self._index = {}
+        self._source_df = None
+        try:
+            self._refresh_sources()
+        except Exception:
+            self._index = {}
+            self.source_status.setText(self._tr("scan.no_source"))
+
     def _export_loaded(
         self, export: Optional[TolpExport], error: str, *, keep_index: bool
     ) -> None:
         if export is None:
             self._export = None
+            self._clear_scan_result()
             self.export_status_error(error)
             return
         if not export.feeders:
             self._export = None
+            self._clear_scan_result()
             details = "; ".join(export.warnings) or self._tr("scan.no_feeders")
             self.export_status_error(details)
             return
         self._export = export
-        self._set_export_dir(str(export.folder))
-        self._render_export_status(export)
+        self._export_load_error = False
+        self._clear_scan_result()
+        if not self._export_dir:
+            self._set_export_dir(str(export.folder))
         if not keep_index:
             self._refresh_sources()
+        self._render_export_status(export)
+        if keep_index and self._last_scanned_code and self._index:
+            result = resolve_scan(self._last_scanned_code, self._index, self._export)
+            self._render_result(result)
         self.scan_edit.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
 
     def _export_load_finished(self) -> None:
@@ -320,11 +396,22 @@ class ScanTab(QtWidgets.QWidget):
 
     def _render_export_status(self, export: TolpExport) -> None:
         machines = len(export.machines)
+        label = Path(self._export_dir).name if self._export_dir else export.folder.name
         text = self._tr(
             "scan.export_loaded", feeders=len(export.feeders), machines=machines
         )
+        if label:
+            text = f"{label} · {text}"
+        if export.machines:
+            models = ", ".join(
+                f"{m} {model}".strip() for m, model in sorted(export.machines.items())
+            )
+            if models:
+                text += f" · {models}"
         if export.source:
             text += f" · {export.source.upper()}"
+        if not self._index:
+            text += " · " + self._tr("scan.no_source")
         self.source_status.setToolTip("")
         if export.warnings:
             text += " · " + self._tr("scan.warnings", count=len(export.warnings))
@@ -333,6 +420,7 @@ class ScanTab(QtWidgets.QWidget):
         self.source_status.setText(text)
 
     def export_status_error(self, message: str) -> None:
+        self._export_load_error = True
         self.source_status.setStyleSheet("color: #c62828;")
         self.source_status.setText(message)
         self.source_status.setToolTip(message)
@@ -501,15 +589,39 @@ class ScanTab(QtWidgets.QWidget):
         self.scan_edit.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
         if not code:
             return
+        self._last_scanned_code = code
+        if self._export is None and self._export_load_error:
+            self._render_message(self._tr("scan.no_export"))
+            return
         if not self._index:
             self._render_message(self._tr("scan.no_source"))
             return
-        result = resolve_scan(code, self._index, self._export)
-        if result.state != STATE_OK and self._export is None:
+        if self._export is None:
             self._render_message(self._tr("scan.no_export"))
             return
+        result = resolve_scan(code, self._index, self._export)
         self._render_result(result)
         self._push_history(result)
+
+    def _on_search(self) -> None:
+        query = self.search_edit.text()
+        self.search_edit.clear()
+        if not query.strip():
+            return
+        self._last_scanned_code = query.strip()
+        if not self._index:
+            self._render_message(self._tr("scan.no_source"))
+            return
+        if self._export is None:
+            self._render_message(self._tr("scan.no_export"))
+            return
+        result = search_scan(query, self._index, self._export)
+        if result.state == STATE_UNKNOWN_CODE:
+            self._render_message(self._tr("scan.search_missing"))
+        else:
+            self._render_result(result)
+        self._push_history(result)
+        self.scan_edit.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
 
     def _render_result(self, result: ScanResult) -> None:
         self.code_label.setText(result.code)
@@ -534,9 +646,144 @@ class ScanTab(QtWidgets.QWidget):
                 )
             else:
                 lines.append(f"{feeder.machine} · {feeder.side} · {feeder.slot}")
-        self._set_places("\n".join(lines), error=False)
+        if result.state == STATE_AMBIGUOUS:
+            lines.insert(0, self._tr("scan.ambiguous"))
+            self._set_places("\n".join(lines), error=True)
+        else:
+            self._set_places("\n".join(lines), error=False)
         refs = ", ".join(r for e in result.entries for r in e.refs)
         self.hint_label.setText(refs)
+
+    def _clear_history(self) -> None:
+        self.history_list.clear()
+        self._history_rows.clear()
+
+    def history_rows(self) -> list[dict[str, str]]:
+        return [dict(r) for r in self._history_rows]
+
+    def export_history_csv(self, path: str | Path) -> None:
+        import csv
+
+        with Path(path).open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["Time", "Query", "State", "Detail"])
+            for row in self._history_rows:
+                w.writerow(
+                    [
+                        row.get("time", ""),
+                        row.get("query", ""),
+                        row.get("state", ""),
+                        row.get("detail", ""),
+                    ]
+                )
+
+    def reference_rows(self) -> list[dict[str, str]]:
+        """Every indexed/exported part -> machine/model/side/slot reference rows."""
+        if self._export is None:
+            return []
+        part_meta: dict[str, dict[str, list[str]]] = {}
+        for code, entries in self._index.items():
+            for entry in entries:
+                meta = part_meta.setdefault(entry.part, {"codes": [], "refs": []})
+                if code and code not in meta["codes"]:
+                    meta["codes"].append(code)
+                for ref in entry.refs:
+                    if ref and ref not in meta["refs"]:
+                        meta["refs"].append(ref)
+        parts: list[str] = list(part_meta)
+        for feeder in self._export.feeders:
+            if feeder.part not in parts:
+                parts.append(feeder.part)
+                part_meta.setdefault(feeder.part, {"codes": [], "refs": []})
+        rows: list[dict[str, str]] = []
+        for part in sorted(parts, key=lambda p: (str(p).casefold(), str(p))):
+            feeders = self._export.by_part(part)
+            meta = part_meta.get(part, {"codes": [], "refs": []})
+            base = {
+                "Part": str(part),
+                "Codes": ", ".join(meta["codes"]),
+                "Refs": ", ".join(meta["refs"]),
+            }
+            if not feeders:
+                rows.append(
+                    {
+                        **base,
+                        "Machine": "",
+                        "Model": "",
+                        "Side": "",
+                        "Slot": "",
+                    }
+                )
+                continue
+            for feeder in feeders:
+                rows.append(
+                    {
+                        **base,
+                        "Machine": feeder.machine,
+                        "Model": feeder.model,
+                        "Side": feeder.side,
+                        "Slot": str(feeder.slot),
+                    }
+                )
+        return rows
+
+    def export_reference_sheet_csv(self, path: str | Path) -> None:
+        import csv
+
+        rows = self.reference_rows()
+        with Path(path).open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "Part",
+                    "Codes",
+                    "Refs",
+                    "Machine",
+                    "Model",
+                    "Side",
+                    "Slot",
+                ],
+            )
+            w.writeheader()
+            w.writerows(rows)
+
+    def _export_history_dialog(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            self._tr("scan.history_export"),
+            "scan_history.csv",
+            "CSV (*.csv)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            self.export_history_csv(path)
+            log = self._host_attr("_log")
+            if callable(log):
+                log(f"Scan history exported: {Path(path).name}", "info")
+        except Exception as e:
+            self._set_places(f"Export failed: {e}", error=True)
+
+    def _export_reference_dialog(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            self._tr("scan.reference_export"),
+            "part_slot_reference.csv",
+            "CSV (*.csv)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            self.export_reference_sheet_csv(path)
+            log = self._host_attr("_log")
+            if callable(log):
+                log(f"Part → slot reference exported: {Path(path).name}", "info")
+        except Exception as e:
+            self._set_places(f"Export failed: {e}", error=True)
 
     def _render_message(self, message: str) -> None:
         self.code_label.setText("")
@@ -563,10 +810,24 @@ class ScanTab(QtWidgets.QWidget):
         elif result.state == STATE_UNKNOWN_CODE:
             detail = self._tr("scan.unknown_code")
             tooltip = detail
+        elif result.state == STATE_AMBIGUOUS:
+            detail = self._tr("scan.ambiguous")
+            tooltip = detail
         else:
             detail = self._tr("scan.part_missing")
             tooltip = detail
-        item = QtWidgets.QListWidgetItem(f"{result.code} → {detail}")
+        stamp = datetime.now().strftime("%H:%M:%S")
+        self._history_rows.insert(
+            0,
+            {
+                "time": stamp,
+                "query": result.code,
+                "state": result.state,
+                "detail": detail,
+            },
+        )
+        del self._history_rows[_HISTORY_MAX:]
+        item = QtWidgets.QListWidgetItem(f"{stamp}  {result.code} → {detail}")
         item.setToolTip(tooltip)
         self.history_list.insertItem(0, item)
         while self.history_list.count() > _HISTORY_MAX:

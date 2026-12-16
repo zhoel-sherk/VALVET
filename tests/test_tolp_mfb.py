@@ -18,6 +18,7 @@ from parsers.tolp_export import (  # noqa: E402
     TolpExportError,
     TolpFeeder,
     _compare_feeder_sets,
+    _iter_mfb,
     _mfb_width,
     load_tolp_export,
 )
@@ -132,13 +133,20 @@ def test_tray_feeders_take_every_second_position(export) -> None:
 
 
 def test_folder_collects_every_machine_and_side() -> None:
-    """mb_top (newest) wins M1..M4; db_top adds M5..M7."""
+    """A folder with several .mfb files must list them instead of mixing silently."""
     if not _SAMPLE.is_dir():
         pytest.skip("mfb sample fixture not present")
-    export = load_tolp_export(_SAMPLE)
-    assert export.source == "mfb"
-    machines = {f.machine for f in export.feeders}
-    assert {"M1", "M2", "M3", "M4", "M5", "M6", "M7"} <= machines
+    files = _iter_mfb(_SAMPLE)
+    assert len(files) >= 2
+    with pytest.raises(TolpExportError, match="Multiple \\.mfb files"):
+        load_tolp_export(_SAMPLE)
+    # Each explicit job file remains loadable and its sections are real.
+    machines: set[str] = set()
+    for path in files:
+        export = load_tolp_export(path)
+        assert export.source == "mfb"
+        machines |= {f.machine for f in export.feeders}
+    assert {"M1", "M2", "M3", "M4"} <= machines
 
 
 def test_single_mfb_path_works() -> None:
@@ -168,7 +176,8 @@ def test_old_export_uses_machine_name_sections() -> None:
     export = load_tolp_export(path)
     assert {f.machine for f in export.feeders} == {"Machine4"}
     assert export.feeders[0].part == "SX1276"
-    assert export.feeders[0].slot == 1
+    # Explicit record slot: this legacy job starts at position 28 (not 1).
+    assert export.feeders[0].slot == 28
 
 
 def test_mfb_pcb_disagreement_is_reported() -> None:
