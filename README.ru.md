@@ -1,4 +1,4 @@
-# VALVET — BETA v0.5.5.2
+# VALVET — BETA v0.5.5.3
 
 [English](README.md) | **Русский**
 
@@ -45,13 +45,13 @@
 </tr>
 </table>
 
-## Установка: Windows zip (без Python)
+## Установка: Windows установщик или portable zip (без Python)
 
-1. Скачай [VALVET-0.5.5.2-windows-x64.zip](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.2/VALVET-0.5.5.2-windows-x64.zip) с [релиза v0.5.5.2](https://github.com/zhoel-sherk/VALVET/releases/tag/v0.5.5.2). Это дерево — **0.5.5.2 BETA**; пока релиз не опубликован, последняя доступная сборка — **0.2.0**.
-2. Распакуй. Запусти `VALVET\VALVET.exe` (папка `_internal` должна лежать рядом с exe).
-3. На флешку копируй **всю** папку.
+1. Скачай установщик Inno Setup [VALVET-0.5.5.3-windows-x64-setup.exe](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.3/VALVET-0.5.5.3-windows-x64-setup.exe) с [релиза v0.5.5.3](https://github.com/zhoel-sherk/VALVET/releases/tag/v0.5.5.3) и запусти его. По умолчанию ставится в профиль пользователя, создаёт ярлык в меню Пуск и деинсталлятор. Это дерево — **0.5.5.3 BETA**; пока релиз не опубликован, последняя доступная сборка — **0.2.0**.
+2. Portable-вариант: скачай [VALVET-0.5.5.3-windows-x64.zip](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.3/VALVET-0.5.5.3-windows-x64.zip), распакуй, запусти `VALVET\VALVET.exe` (папка `_internal` должна лежать рядом с exe) или копируй всю папку на флешку.
+3. В установщике и zip **нет** `examples/`, нет ACE ODBC и pythonocc.
 
-В WinGet заявлен id **ZhoelSherk.VALVET**; пока PR не принят — бери zip. В zip **нет** `examples/`, нет ACE ODBC и pythonocc.
+В WinGet заявлен id **ZhoelSherk.VALVET**; следующий манифест готовится на установщик `.exe` (`InstallerType: inno`).
 
 ## Установка: из этого репозитория (разработка)
 
@@ -85,7 +85,7 @@ PYTHONPATH=src python src/main.py
 3. **TRANSFORM — Clean BOM** → при необходимости Parser Settings → Convert. Вернуть чистые имена в BOM.
 4. **OUTPUT — Report** → сверка (нет рефа, другой comment, одинаковые XY).
 5. **TRANSFORM — Merge / Export** → Merge → CSV/XLSX или **Export Top** / **Export Bot**.
-6. **Scan (экран оператора)** → кнопка **Scan** на Merge открывает скрытый экран. Выберите папку экспорта T-OLP (machine feeder base `.mfb`; `.eoj`/`.PCB` — fallback и кросс-проверка), колонку **Custom**, сканируйте штрихкод катушки — станок, сторона и позиция привязки фидера показываются крупным шрифтом. Настройки: папка, колонка, шрифт 25–72 px, перестановка Front/Rear.
+6. **Scan (экран оператора)** → видимая вкладка **Scan** (также открывается кнопкой **Scan** на Merge). Выберите папку экспорта T-OLP или один файл `.mfb`/CSV, колонку **Custom**, сканируйте штрихкод катушки — станок, сторона и позиция привязки фидера показываются крупным шрифтом, с `AMBIGUOUS`, если совпало несколько деталей или слотов. Есть ручной поиск по детали/Ref, экспорт истории сканов и справочник деталь → слот. Настройки: путь, колонка, шрифт 25–72 px, перестановка Front/Rear (только для `.PCB` fallback).
 
 Другие образцы:
 

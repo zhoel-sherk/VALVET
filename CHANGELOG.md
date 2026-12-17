@@ -3,6 +3,70 @@
 Notable changes to VALVET. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5.3] - BETA - 2026-12-17
+
+### Added
+
+- **Windows installer (`VALVET-<version>-windows-x64-setup.exe`).** Release
+  workflow now builds an Inno Setup 6 installer next to the unchanged portable
+  PyInstaller onedir zip; both are smoked in CI, attested, and attached to the
+  GitHub Release. Installer defaults to a per-user install with Start Menu
+  shortcut and uninstaller; `tools/build_installer.py` + `packaging/VALVET.iss`
+  support local builds and `--dry-run`. Winget preparation targets the installer
+  (`InstallerType: inno`, `Scope: user`); SHA-256 and manifest remain a
+  post-publish step (`winget/README.md`).
+- **Visible Scan tab and full rework.** Scan is now a normal main-window tab
+  (also reachable from Merge): explicit `.mfb` slot fields across tape
+  (`SME`/`SMEAL`/`SM`/wide), Tray/STF and legacy `MachineN` layouts; top-level
+  folder selection that lists multiple `.mfb` files; CSV feeder-base input
+  (`machine,model,side,slot,part` / `partname`, optional width/type) with
+  row-numbered validation and reconciliation against `.mfb`/`.PCB`; comma part
+  names, warnings for empty/duplicate/truncated sections, and `.mfb` sides
+  ignoring front/rear swap (`.PCB` only).
+- **Scan operator states and search.** Barcode normalization (case, `IN:`/`IN-:`,
+  leading zeros, ignore empty/`0`), `AMBIGUOUS` for several parts or several
+  feeder slots, manual part/Ref search, export identity, timestamped history
+  with CSV export, full part-to-slot reference sheet, Folder/File pickers and
+  stale-result clearing when BOM/PnP/mapping/Merge change.
+- **Refresh/export tooling.** `tools/tolp_probe.py` accepts folders or single
+  files and includes `source` in JSON; both READMEs document installer + portable
+  options. Local `C:\PCB` golden refreshed for the 20.11 export (`.PCB` only,
+  228 feeders).
+
+### Fixed
+
+- **2026-12-16 production-safety audit (all critical/high findings).**
+  - Clean/PN codecs: Yageo resistor 3-digit `R` values are literal ohms
+    (`100RL` -> `100R`, `680RL` -> `680R`); Yageo capacitor class-1 absolute
+    pF/NPO `R`-decimal/Y5V values decode; sub-1 pF nominals are kept; µ/Ω, plain
+    `+0.25pF`, `+30%` and DCR parsing improved; arbiter complete-regex override
+    and empty-separator fallback; ferrite passthrough no longer returns joined
+    quantity; Clean Apply protects lowercase `comment` and blocks stale preview.
+  - Hanwha/MDB: exact MDB match cannot accept a longer BOM PN; collisions and
+    ties are `AMBIGUOUS`; embedded/short fuzzy typos and Unicode spellings work;
+    short MPNs (`SS34`, `M7`, `ABM8`) retained and junk filtered; fuzzy controls
+    exposed in `CleanConfig`; MDB saves use one ODBC transaction; SQLite cache
+    verifies SHA-256/non-empty `PART_Det`, raises on read failure, publishes
+    atomically; machine-library import races discarded/queued; stale partname
+    set cleared.
+  - Merge/UI/CLI/PCB: unknown layer defaults no longer swap (`F.Cu`/`B.Cu`,
+    `Front`/`Back`); explicit separator bypasses fixed-width detection; quoted
+    whitespace CSV/PnP and <20-row fixed-width detection fixed; scientific
+    coordinates parse; MMD refuses non-finite XY and uses merge-time units;
+    hyphen designator ranges expand; duplicate PnP refs report critical
+    `duplicate_ref`; CSV preserves leading zeros/`NA` text and integer Custom
+    column labels; stale merge guards exports/Replace PnP/Find package;
+    `.valvetpack` restores BOM/PnP identities; profile switching saves outgoing
+    state/applies mappings/tolerates malformed JSON; PackageTab follows profile;
+    close flushes autosave and waits for background threads; corrupt geometry
+    ignored; cross-check generation discards stale results; CLI persists working
+    tables across invocations, survives cp1252 console, TUI maps Rotation/Layer
+    correctly; LL/BGA gaps use `LGINDEX`/`BGINDEX`; 90° LL rotation negates
+    tangent; VSPD `SOT-23-5/6` and metric `CAPC` codes no longer collapse; Yamaha
+    metric packages checked before imperial substrings.
+- **Regression coverage** added in `tests/test_audit_2026_12_16_clean.py`,
+  `..._merge.py`, `..._ui.py`, `..._scan.py`, updated goldens and existing tests.
+
 ## [0.5.5.2] - BETA - 2026-11-04
 
 ### Changed

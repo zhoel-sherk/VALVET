@@ -4,7 +4,7 @@ Desktop-first SMT prep: BOM/PnP on disk, mapping, Clean, cross-check, merge/expo
 
 **Core vs GUI:** parsers, cleaning, merge, machine-library I/O stay Qt-free (`src/smt_processor.py`, `src/pcb_preview/`, `src/machine_library/`, `src/step_3d/occ_load.py`, `src/services/`). PySide6 orchestrates threads, `QSettings`, and dialogs (`src/app/window.py`, `src/ui/`).
 
-BETA **0.5.5.2** — [TESTING.md](info/TESTING.md). This file is the live backlog only.
+BETA **0.5.5.3** — [TESTING.md](info/TESTING.md). This file is the live backlog only.
 
 **Shipped (one line):** profiles + per-path mapping; Clean/Merge including `.mmd`; PCB Preview Gerber+PnP overlay (nudge, not 2-point auto-align); Step 3D optional (default off); Machine lib Hanwha + Wave 1 footprint preview from UPD vision tables (SQLite cache after Open); PyInstaller `valvet.spec`.
 
@@ -13,7 +13,7 @@ BETA **0.5.5.2** — [TESTING.md](info/TESTING.md). This file is the live backlo
 1. **Audit 2026-12-16 fixes + Scan sub-utility rework** - implemented on `fix/audit-2026-12-16` with regression tests (see status below); open item is operator line acceptance against the real T-OLP FeederBase screen on several jobs.
 2. **Machine library matching + Wave 1 footprint preview** - validate on real Hanwha parts ([MACHINE_LIB_FOOTPRINT_PREVIEW.md](info/MACHINE_LIB_FOOTPRINT_PREVIEW.md), [UPD_MDB_Footprint_Geometry_Report.md](info/UPD_MDB_Footprint_Geometry_Report.md), [hanwha_UPD_mdb_schema.md](info/hanwha_UPD_mdb_schema.md), [hanwha_mdb_editor.md](info/hanwha_mdb_editor.md)). Yamaha `.Tou` / `DevLibEd*.Lib` uses the same matcher ([yedytor notes](info/machine_lib_yedytor_notes.md)).
 3. **Real boards QA** - production BOM/PnP + T-OLP exports; not a code deliverable.
-4. **Release / packaging smoke** - frozen `valvet.spec` ([PACKAGING_WINDOWS.md](info/PACKAGING_WINDOWS.md)); publish the next release after blockers, then update winget (manifests are far behind the current release).
+4. **Release / packaging smoke** - `valvet.spec` produces the unchanged portable onedir zip; `packaging/VALVET.iss` + `tools/build_installer.py` add the Inno Setup `.exe` installer, and **Release Windows** builds/smokes/attests both ([PACKAGING_WINDOWS.md](info/PACKAGING_WINDOWS.md)). Run the workflow as a draft, verify both artifacts on a clean PC, publish `v0.5.5.3`, then fill the Winget installer manifest (`winget/README.md`; SHA-256 only exists after publish).
 
 ## Audit 2026-12-16 — verified critical / high findings (before the next line release)
 
@@ -137,7 +137,7 @@ If a real BOM part ever turns up in that form, the fix belongs in a shared
 capacitance decoder (currently each codec open-codes the same two lines) rather
 than in three separate regexes.
 
-## Known parser gaps (confirmed on 0.5.5.2)
+## Known parser gaps (confirmed on the current beta)
 
 - **Eyang 008004 (`A8A4`).** `C8A4C0G100J500NTA` is refused: the land-grid size
   group is not four digits wide, so the four-digit size alternative cannot reach

@@ -56,9 +56,9 @@ STALE_FILES = (
 )
 
 #: Historical/foreign version numbers that are legitimate inside tracked files
-#: (``0.2.0`` is the newest published download and predates this tree; ``1.12.0``
-#: is the winget manifest schema, not an app release). ``check`` ignores these.
-ALLOWED_OTHER_VERSIONS = frozenset({"0.2.0", "1.12.0"})
+#: (``0.2.0`` / ``0.5.3.0`` are published downloads that predate this tree;
+#: ``1.12.0`` / ``1.28.0`` are winget manifest schemas, not app releases).
+ALLOWED_OTHER_VERSIONS = frozenset({"0.2.0", "0.5.3.0", "1.12.0", "1.28.0"})
 
 #: A version literal is three or four numeric segments (``0.5.1`` / ``0.5.1.1``).
 VERSION_LITERAL_RE = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?")
@@ -127,6 +127,10 @@ def _readme_rules() -> list[tuple[re.Pattern[str], str]]:
                 re.MULTILINE,
             ),
             r"\g<1>{version}",
+        ),
+        (
+            re.compile(r"VALVET-\d+\.\d+\.\d+(?:\.\d+)?-windows-x64-setup\.exe"),
+            "VALVET-{version}-windows-x64-setup.exe",
         ),
         # ``VALVET-0.5.1-windows-x64.zip``
         (
