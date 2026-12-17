@@ -83,11 +83,11 @@ jobs:
         run: |
           set -euo pipefail
           zip="VALVET-${VERSION}-windows-x64.zip"
-          listing="$(unzip -Z1 "$zip")"
+          python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" "$zip" > zip-entries.txt
           # Strip CR: every "$"-anchored pattern below is silently defeated by a
           # trailing \r, which would turn the gate into a no-op for exactly the
           # file extensions it exists to catch (.pyc/.spec/.log/test_*.py).
-          listing="$(echo "$listing" | tr -d '\r')"
+          listing="$(tr -d '\r' < zip-entries.txt)"
           echo "$listing" > zip-manifest.txt
           echo "zip contains $(echo "$listing" | wc -l) entries; manifest saved to zip-manifest.txt"
 
@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p smoke
-          unzip -q "VALVET-${VERSION}-windows-x64.zip" -d smoke
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "VALVET-${VERSION}-windows-x64.zip" smoke
           ls -la smoke/VALVET | head -20
           ./smoke/VALVET/VALVET.exe --smoke
           # Expected, and the whole reason the archive is built first: the
@@ -167,36 +167,40 @@ jobs:
           }
 
       - name: Build Inno Setup installer
+        shell: pwsh
         run: |
-          set -euo pipefail
-          iscc=""
-          for cand in \
-            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
-            "/c/Program Files/Inno Setup 6/ISCC.exe" \
-            "/c/ProgramData/chocolatey/bin/iscc.exe"; do
-            if [ -f "$cand" ]; then iscc="$cand"; break; fi
-          done
-          if [ -z "$iscc" ] && command -v iscc >/dev/null 2>&1; then
-            iscc="$(command -v iscc)"
-          fi
-          test -n "$iscc"
-          python tools/build_installer.py --iscc "$(cygpath -w "$iscc")"
-          setup="VALVET-${VERSION}-windows-x64-setup.exe"
-          test -f "$setup"
-          ls -la "$setup"
-          sha256sum "$setup"
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "C:\ProgramData\chocolatey\bin\iscc.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) { Write-Error "ISCC.exe not found"; exit 1 }
+          Write-Host "Using ISCC: $iscc"
+          python tools/build_installer.py --iscc "$iscc"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "VALVET-$env:VERSION-windows-x64-setup.exe"
+          if (-not (Test-Path $setup)) { Write-Error "$setup missing"; exit 1 }
+          Get-Item $setup | Format-List Name,Length
+          Get-FileHash $setup -Algorithm SHA256 | Format-List
 
       - name: Smoke installed installer
+        shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          set -euo pipefail
-          setup="VALVET-${VERSION}-windows-x64-setup.exe"
-          mkdir -p smoke-install
-          smoke_dir="$(cygpath -w "$PWD/smoke-install/VALVET")"
-          "./$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$smoke_dir"
-          test -f smoke-install/VALVET/VALVET.exe
-          ./smoke-install/VALVET/VALVET.exe --smoke
+          $setup = "VALVET-$env:VERSION-windows-x64-setup.exe"
+          New-Item -ItemType Directory -Force smoke-install | Out-Null
+          $target = Join-Path $env:GITHUB_WORKSPACE "smoke-install\VALVET"
+          & ".\$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$target"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$target\VALVET.exe")) { Write-Error "installed exe missing"; exit 1 }
+          & "$target\VALVET.exe" --smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attest zip provenance
         uses: actions/attest-build-provenance@v4

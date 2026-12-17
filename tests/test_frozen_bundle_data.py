@@ -127,7 +127,7 @@ def test_zip_is_built_before_the_smoke_test() -> None:
         "zip after smoke => the logs/ folder created by the smoke run ships"
     )
     workflow_src = WORKFLOW_PATH.read_text(encoding="utf-8")
-    assert "unzip -q" in workflow_src, "smoke must run on the unpacked zip"
+    assert "zipfile.ZipFile" in workflow_src, "smoke must unpack the zip with Python"
     assert "./smoke/VALVET/VALVET.exe --smoke" in workflow_src
 
 
