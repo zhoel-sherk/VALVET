@@ -242,16 +242,48 @@ jobs:
           zip="VALVET-${VERSION}-windows-x64.zip"
           setup="VALVET-${VERSION}-windows-x64-setup.exe"
           tag="v${VERSION}"
-          notes="BETA v${VERSION} Windows x64: portable onedir zip (PyInstaller; unzip and run VALVET\\VALVET.exe) and Inno Setup installer (${setup}). Qt DLLs live next to VALVET.exe. ACE ODBC and pythonocc are not bundled. SHA256 is in the job log. Optional: gh attestation verify <asset> --repo ${GITHUB_REPOSITORY}"
+          notes_file="$(mktemp)"
+          cat > "${notes_file}" <<EOF
+          ## English
+
+          BETA v${VERSION} for Windows x64 — a desktop app for SMT production prep: open a BOM and pick-and-place files, clean part names, check matches, merge, and export for the line.
+
+          Downloads for Windows x64:
+          - **Recommended:** \`${setup}\` — Inno Setup installer (per-user install, Start Menu shortcut).
+          - **Portable:** \`${zip}\` — unzip and run \`VALVET\\VALVET.exe\`.
+
+          If something doesn't work or you have an idea, please don't hesitate to open an Issue or start a Discussion. Thanks for trying VALVET!
+
+          ## Русский
+
+          BETA v${VERSION} для Windows x64 — настольная программа для подготовки данных к SMT-линии: открыть BOM и pick-and-place, почистить наименования компонентов, проверить совпадения, объединить данные и экспортировать результат для линии.
+
+          Загрузки для Windows x64:
+          - **Рекомендуем:** \`${setup}\` — установщик Inno Setup (ставится в профиль пользователя, создаёт ярлык в меню «Пуск»).
+          - **Портативная версия:** \`${zip}\` — распаковать и запустить \`VALVET\\VALVET.exe\`.
+
+          Если что-то не работает или есть идеи — не стесняйтесь, пишите в Issues или Discussions. Спасибо, что пробуете VALVET!
+
+          ## 中文
+
+          BETA v${VERSION} Windows x64 版本 — 一款用于 SMT 生产准备的桌面工具：可以打开 BOM 和贴片坐标文件（pick-and-place），清理元件名称、核对匹配、合并数据，并导出给产线使用。
+
+          Windows x64 下载：
+          - **推荐：** \`${setup}\` — Inno Setup 安装程序（默认按用户安装，创建开始菜单快捷方式）。
+          - **便携版：** \`${zip}\` — 解压后运行 \`VALVET\\VALVET.exe\`。
+
+          如果遇到问题或有任何建议，欢迎随时在 Issues 或 Discussions 中告诉我们，不用客气。感谢试用 VALVET！
+          EOF
           if gh release view "${tag}" >/dev/null 2>&1; then
             gh release upload "${tag}" "${zip}" "${setup}" --clobber
           elif [ "${DRAFT}" = "true" ]; then
             gh release create "${tag}" "${zip}" "${setup}" \
               --title "BETA v${VERSION}" \
-              --notes "${notes}" \
+              --notes-file "${notes_file}" \
               --draft
           else
             gh release create "${tag}" "${zip}" "${setup}" \
               --title "BETA v${VERSION}" \
-              --notes "${notes}"
+              --notes-file "${notes_file}"
           fi
+          rm -f "${notes_file}"
