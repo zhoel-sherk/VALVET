@@ -363,6 +363,19 @@ class CleanActionsMixin:
             self._log("Clean BOM: run Convert! before Apply", "warning")
             self._show_clean_alert("clean.err_convert_first")
             return
+        if getattr(self, "_clean_preview_stale", False):
+            self._log(
+                "Clean BOM: preview is stale — run Convert! again before Apply",
+                "warning",
+            )
+            self._show_clean_alert("clean.err_convert_first")
+            return
+
+        from services.clean_apply import resolve_clean_target_column
+
+        comment_target = resolve_clean_target_column(
+            self._bom_df, str(col), replace_source=False
+        )
 
         logger.info(
             "Applying clean preview to BOM (%d preview rows)…",
@@ -387,7 +400,6 @@ class CleanActionsMixin:
             self.bom_model.update_dataframe(self._bom_df)
             from services.column_mapping import roles_after_clean_apply
 
-            comment_target = "comment"
             if comment_target in after_cols:
                 roles = roles_after_clean_apply(
                     preserved_roles, after_cols, comment_column=comment_target

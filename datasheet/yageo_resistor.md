@@ -27,7 +27,7 @@ PDF: https://www.yageo.com/ (RC series thick film) — store under `pdf/` if dow
 
 | mpn_or_bom | ctype | expected | path |
 | RC0402FR-0710KL | RES | 0402_10K_1% | vendor |
-| RC0402FR-07499RL | RES | 0402_49.9R_1% | vendor |
+| RC0402FR-07499RL | RES | 0402_499R_1% | vendor |
 | RC0402FR-07124RL | RES | 0402_124R_1% | vendor |
 | RC0402JR-0710KL | RES | 0402_10K_5% | vendor |
 | YAGEO/RC0402FR-0749K9L | RES | 0402_49.9K_1% | vendor |

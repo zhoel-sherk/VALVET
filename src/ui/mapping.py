@@ -286,9 +286,14 @@ class MappingMixin:
             )
         self._log(f"BOM col {col_idx} -> {mapping}", "debug")
         self._merge_stale = True
+        if hasattr(self, "_invalidate_cross_check"):
+            self._invalidate_cross_check()
         self._schedule_save_bom_tab_settings()
         if hasattr(self, "_mark_clean_preview_stale"):
             self._mark_clean_preview_stale()
+        scan = getattr(self, "_scan_tab", None)
+        if scan is not None and hasattr(scan, "on_sources_changed"):
+            scan.on_sources_changed()
 
     def _on_pnp_col_mapping_changed(self, col_idx, mapping):
         """Per-column PnP role dropdown changed."""
@@ -303,7 +308,12 @@ class MappingMixin:
             )
         self._log(f"PnP col {col_idx} -> {mapping}", "debug")
         self._merge_stale = True
+        if hasattr(self, "_invalidate_cross_check"):
+            self._invalidate_cross_check()
         self._schedule_save_pnp_tab_settings()
+        scan = getattr(self, "_scan_tab", None)
+        if scan is not None and hasattr(scan, "on_sources_changed"):
+            scan.on_sources_changed()
 
     def _on_bom_header_click(self, section: int):
         """Highlight the mapping combo for the clicked BOM column."""

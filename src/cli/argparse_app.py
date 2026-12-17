@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 import logger
 from clean_types import CleanConfig
 from cli.hanwha import HanwhaMdbToolsError, format_part_det, format_tables
@@ -118,6 +120,24 @@ def _open_session(path: str) -> CliSession:
             reload_tables(session)
         except Exception as exc:
             logger.warning("Could not reload tables from %s: %s", path, exc)
+    # Attach working tables saved by the previous CLI command (clean --apply,
+    # merge/report sidecars). They override the original files in this session.
+    for key, attr in (
+        ("bom_state_path", "bom_df"),
+        ("pnp_state_path", "pnp_df"),
+        ("merge_state_path", "merge_df"),
+        ("report_state_path", "report_df"),
+    ):
+        state = getattr(session, key, "")
+        if state and Path(state).is_file():
+            try:
+                setattr(
+                    session,
+                    attr,
+                    pd.read_csv(state, dtype=str, keep_default_na=False),
+                )
+            except Exception as exc:
+                logger.warning("Could not load session state %s: %s", state, exc)
     return session
 
 
@@ -262,6 +282,13 @@ def _cmd_tui() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Legacy Windows consoles (cp1252/cp866) crash printing «→» or Unicode paths;
+    # escape what the console cannot encode instead of aborting the command.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
     args = _parser().parse_args(argv)
     logger.configure_if_debug(argv_debug=args.debug)
     if args.cmd == "hanwha":

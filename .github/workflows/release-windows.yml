@@ -8,7 +8,7 @@ on:
         required: false
         default: ""
       create_release:
-        description: Attach zip to a GitHub Release (tag v<version>)
+        description: Attach zip and installer to a GitHub Release (tag v<version>)
         type: boolean
         default: true
       draft:
@@ -154,15 +154,70 @@ jobs:
             echo "note: the smoke run did not create logs/; the gate above still governs"
           fi
 
+      - name: Ensure Inno Setup (ISCC)
+        shell: pwsh
+        run: |
+          $paths = @(
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+          )
+          if (-not ($paths | Where-Object { Test-Path $_ })) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Inno Setup installer
+        run: |
+          set -euo pipefail
+          iscc=""
+          for cand in \
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+            "/c/Program Files/Inno Setup 6/ISCC.exe" \
+            "/c/ProgramData/chocolatey/bin/iscc.exe"; do
+            if [ -f "$cand" ]; then iscc="$cand"; break; fi
+          done
+          if [ -z "$iscc" ] && command -v iscc >/dev/null 2>&1; then
+            iscc="$(command -v iscc)"
+          fi
+          test -n "$iscc"
+          python tools/build_installer.py --iscc "$(cygpath -w "$iscc")"
+          setup="VALVET-${VERSION}-windows-x64-setup.exe"
+          test -f "$setup"
+          ls -la "$setup"
+          sha256sum "$setup"
+
+      - name: Smoke installed installer
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          setup="VALVET-${VERSION}-windows-x64-setup.exe"
+          mkdir -p smoke-install
+          smoke_dir="$(cygpath -w "$PWD/smoke-install/VALVET")"
+          "./$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$smoke_dir"
+          test -f smoke-install/VALVET/VALVET.exe
+          ./smoke-install/VALVET/VALVET.exe --smoke
+
       - name: Attest zip provenance
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: VALVET-${{ steps.version.outputs.version }}-windows-x64.zip
 
+      - name: Attest installer provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: VALVET-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+
       - uses: actions/upload-artifact@v7
         with:
           name: VALVET-${{ steps.version.outputs.version }}-windows-x64
           path: VALVET-${{ steps.version.outputs.version }}-windows-x64.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VALVET-${{ steps.version.outputs.version }}-windows-x64-setup
+          path: VALVET-${{ steps.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
       # Full archive listing next to the binary, so "what actually shipped" is
@@ -181,17 +236,18 @@ jobs:
           DRAFT: ${{ inputs.draft }}
         run: |
           zip="VALVET-${VERSION}-windows-x64.zip"
+          setup="VALVET-${VERSION}-windows-x64-setup.exe"
           tag="v${VERSION}"
-          notes="BETA v${VERSION} Windows onedir zip (PyInstaller). Qt DLLs live next to VALVET.exe. ACE ODBC and pythonocc are not bundled. SHA256 is in the job log. Optional: gh attestation verify ${zip} --repo ${GITHUB_REPOSITORY}"
+          notes="BETA v${VERSION} Windows x64: portable onedir zip (PyInstaller; unzip and run VALVET\\VALVET.exe) and Inno Setup installer (${setup}). Qt DLLs live next to VALVET.exe. ACE ODBC and pythonocc are not bundled. SHA256 is in the job log. Optional: gh attestation verify <asset> --repo ${GITHUB_REPOSITORY}"
           if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" "${zip}" --clobber
+            gh release upload "${tag}" "${zip}" "${setup}" --clobber
           elif [ "${DRAFT}" = "true" ]; then
-            gh release create "${tag}" "${zip}" \
+            gh release create "${tag}" "${zip}" "${setup}" \
               --title "BETA v${VERSION}" \
               --notes "${notes}" \
               --draft
           else
-            gh release create "${tag}" "${zip}" \
+            gh release create "${tag}" "${zip}" "${setup}" \
               --title "BETA v${VERSION}" \
               --notes "${notes}"
           fi

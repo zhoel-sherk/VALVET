@@ -32,15 +32,27 @@ def _preview_row_fields(row: Any) -> tuple[str, str, str]:
     return cleaned, typ, source
 
 
-def _resolve_clean_target_column(
+def resolve_clean_target_column(
     df: pd.DataFrame, source_column: str, *, replace_source: bool
 ) -> str:
-    # Not replace_source: every path lands on the single output column, so the
-    # `df.columns` probe was dead - the caller creates the column when missing.
-    del df
+    """Output column for Apply.
+
+    Add-columns mode normally writes ``comment``, but when the mapped source is
+    itself named ``comment`` (lowercase BOM header) writing there would destroy
+    the source values, so use ``clean_comment`` (uniquified if present).
+    """
     if replace_source:
         return source_column
-    return _CLEAN_OUTPUT_COLUMN
+    target = _CLEAN_OUTPUT_COLUMN
+    if target != source_column:
+        return target
+    existing = {str(c) for c in df.columns}
+    candidate = f"clean_{_CLEAN_OUTPUT_COLUMN}"
+    n = 2
+    while candidate in existing:
+        candidate = f"clean_{_CLEAN_OUTPUT_COLUMN}_{n}"
+        n += 1
+    return candidate
 
 
 def apply_clean_preview_to_bom(
@@ -52,7 +64,7 @@ def apply_clean_preview_to_bom(
     replace_source: bool = False,
 ) -> pd.DataFrame:
     df = bom_df.copy()
-    target_col = _resolve_clean_target_column(
+    target_col = resolve_clean_target_column(
         df, source_column, replace_source=replace_source
     )
     if not replace_source and target_col not in df.columns:

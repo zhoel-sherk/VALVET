@@ -39,15 +39,15 @@ def package_size_mm(name: str) -> tuple[float, float] | None:
     if not name:
         return None
     compact = name.upper().replace("_", "").replace("-", "").replace(" ", "")
-    for code in _IMPERIAL_CODES:
-        if code in compact:
-            return _IMPERIAL_MM[code]
     m = _METRIC_EIA.search(name)
     if m:
         d = m.group(1)
         lx, wy = int(d[:2]) / 10.0, int(d[2:]) / 10.0
         if 0.2 <= lx <= 12.0 and 0.1 <= wy <= 8.0:
             return lx, wy
+    for code in _IMPERIAL_CODES:
+        if code in compact:
+            return _IMPERIAL_MM[code]
     return None
 
 

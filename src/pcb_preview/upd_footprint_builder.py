@@ -415,7 +415,9 @@ def _missing_lead_set(gaps: Sequence[Mapping[str, Any]], group_index: int) -> se
     """1-based lead numbers listed as missing in VISION_LL_GAP_Det."""
     missing: set[int] = set()
     for g in gaps:
-        if _int(_row_get(g, "INDEX")) != group_index:
+        # LGINDEX is the lead-group reference; INDEX is only the gap sequence
+        # number. Fall back to INDEX for legacy/synthetic rows without LGINDEX.
+        if _int(_row_get(g, "LGINDEX", "INDEX")) != group_index:
             continue
         start = _int(_row_get(g, "STARTNO"))
         n = _int(_row_get(g, "MISSLEADNUM"))
@@ -537,6 +539,10 @@ def _ll_pads(
             t = tan0 + (i - mid) * pitch
             if flip_tan and angle in (2, 3):
                 t = -t
+            if rotate_all and side in ("pos_y", "neg_y"):
+                # Rotating (rad, t) CCW by 90° maps to (-t, rad): the side
+                # mapping alone only relabels it and produced a mirror image.
+                t = -t
             if side == "pos_x":
                 cx, cy, rot = rad, t, 90.0
             elif side == "neg_x":
@@ -609,7 +615,7 @@ def _bga_circles(
         radius = dia / 2.0
         skip: set[tuple[int, int]] = set()
         for g in gaps:
-            if _int(_row_get(g, "INDEX")) != gi:
+            if _int(_row_get(g, "BGINDEX", "INDEX")) != gi:
                 continue
             r0 = _int(_row_get(g, "MISSBLOCKR"))
             t0 = _int(_row_get(g, "MISSBLOCKT"))

@@ -1,4 +1,4 @@
-# VALVET — BETA v0.5.5.2
+# VALVET — BETA v0.5.5.3
 
 **English** | [Русский](README.ru.md)
 
@@ -45,13 +45,13 @@ Repo: [zhoel-sherk/VALVET](https://github.com/zhoel-sherk/VALVET). Own project (
 </tr>
 </table>
 
-## Install: Windows zip (no Python)
+## Install: Windows installer or portable zip (no Python)
 
-1. Download [VALVET-0.5.5.2-windows-x64.zip](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.2/VALVET-0.5.5.2-windows-x64.zip) from [release v0.5.5.2](https://github.com/zhoel-sherk/VALVET/releases/tag/v0.5.5.2). This tree is **0.5.5.2 BETA**; until that release is published, the newest download is still **0.2.0**.
-2. Unzip. Run `VALVET\VALVET.exe` (keep the `_internal` folder next to the exe).
-3. Copy the whole folder if you put it on a USB stick.
+1. Download the Inno Setup installer [VALVET-0.5.5.3-windows-x64-setup.exe](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.3/VALVET-0.5.5.3-windows-x64-setup.exe) from [release v0.5.5.3](https://github.com/zhoel-sherk/VALVET/releases/tag/v0.5.5.3) and run it. It installs per-user by default with a Start Menu shortcut and uninstaller. This tree is **0.5.5.3 BETA**; until that release is published, the newest download is still **0.2.0**.
+2. Portable option: download [VALVET-0.5.5.3-windows-x64.zip](https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.3/VALVET-0.5.5.3-windows-x64.zip), unzip, run `VALVET\VALVET.exe` (keep `_internal` next to the exe), or copy the whole folder to a USB stick.
+3. Installer and zip contain **no** `examples/`, no Access ODBC, no pythonocc.
 
-Community WinGet id **ZhoelSherk.VALVET** is submitted; use the zip until that PR is merged. The zip has **no** `examples/`, no Access ODBC, no pythonocc.
+Community WinGet id **ZhoelSherk.VALVET**; the next manifest is prepared for the installer `.exe` (`InstallerType: inno`).
 
 ## Install: from this repo (developers)
 
@@ -85,7 +85,7 @@ Files in `examples/example1/`.
 3. **TRANSFORM — Clean BOM** → Parser Settings if needed → Convert. Apply cleaned names back to the BOM.
 4. **OUTPUT — Report** → cross-check (missing refs, comment mismatch, stacked XY).
 5. **TRANSFORM — Merge / Export** → Merge → Export CSV/XLSX or **Export Top** / **Export Bot**.
-6. **Scan (operator screen)** → the **Scan** button on Merge opens a hidden screen. Pick the T-OLP export folder (machine feeder base `.mfb`, with `.eoj`/`.PCB` as fallback/cross-check), choose the **Custom** column, scan the reel barcode: the machine, side and feeder attachment position are shown in a large font. Settings: export folder, column, font 25–72 px, front/rear swap.
+6. **Scan (operator screen)** → the visible **Scan** tab (also reachable from the **Scan** button on Merge). Pick the T-OLP export folder or a single `.mfb`/CSV file, choose the **Custom** column, scan the reel barcode: the machine, side and feeder attachment position are shown in a large font, with `AMBIGUOUS` if several parts or slots match. Use manual part/Ref search, per-scan history export or the part-to-slot reference sheet. Settings: export path, column, font 25–72 px, front/rear swap (`.PCB` fallback only).
 
 Other sample files:
 

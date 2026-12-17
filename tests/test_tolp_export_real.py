@@ -2,6 +2,8 @@
 
 The folder is outside the repository, so the module skips when it is absent
 (CI). Its layout is what ``test_tolp_export.py`` models synthetically.
+The local golden was refreshed for the 20.11 export (228 feeders, `.PCB`
+fallback only; the old `.mfb`/207-feeder job is no longer in ``C:\\PCB``).
 """
 
 from __future__ import annotations
@@ -45,16 +47,17 @@ def test_feeder_counts_per_machine_and_side(export) -> None:
             counts.get((feeder.machine, feeder.side), 0) + 1
         )
     assert counts == {
-        ("M1", SIDE_FRONT): 51,
-        ("M1", SIDE_REAR): 9,
-        ("M2", SIDE_FRONT): 20,
-        ("M2", SIDE_REAR): 52,
-        ("M3", SIDE_FRONT): 44,
-        ("M3", SIDE_REAR): 12,
-        ("M4", SIDE_FRONT): 19,
+        ("M1", SIDE_FRONT): 59,
+        ("M1", SIDE_REAR): 36,
+        ("M2", SIDE_FRONT): 55,
+        ("M2", SIDE_REAR): 42,
+        ("M3", SIDE_FRONT): 22,
+        ("M3", SIDE_REAR): 5,
+        ("M4", SIDE_FRONT): 9,
     }
-    assert len(export.feeders) == 207
+    assert len(export.feeders) == 228
     assert not export.warnings
+    assert export.source == "pcb"
 
 
 def test_known_slots(export) -> None:
@@ -64,10 +67,12 @@ def test_known_slots(export) -> None:
                 return feeder.side, feeder.slot
         return None
 
-    assert slot("0201_220_1%", "M1") == (SIDE_FRONT, 8)
-    assert slot("0201_10K_1%", "M1") == (SIDE_REAR, 18)
-    assert slot("0402_10.7K_1%", "M2") == (SIDE_REAR, 1)
-    assert slot("FH82HM770", "M4") == (SIDE_FRONT, 1)
+    assert slot("MP2015AGG", "M2") == (SIDE_FRONT, 1)
+    assert slot("0201_24K_1%", "M1") == (SIDE_REAR, 1)
+    assert slot("0201_10K_1%", "M2") == (SIDE_FRONT, 32)
+    assert slot("FPC0515_30B2_S3R_B", "M4") == (SIDE_FRONT, 7)
+    # The 20.11 export rotated/renumbered the job: this old part is gone.
+    assert slot("0201_220_1%", "M1") is None
 
 
 def test_slot_numbers_are_unique_per_machine_and_side(export) -> None:
@@ -83,7 +88,7 @@ def test_no_part_name_is_truncated(export) -> None:
     parts = {f.part for f in export.feeders}
     assert all(part == part.strip() for part in parts)
     assert not [p for p in parts if p.startswith("01_") and p != "01"]
-    assert "0201_220_1%" in parts
+    assert "0201_10K_1%" in parts
 
 
 _BOM_XLSX = Path(
@@ -93,7 +98,7 @@ _BOM_XLSX = Path(
 
 @pytest.mark.skipif(not _BOM_XLSX.is_file(), reason="production BOM not present")
 def test_scan_chain_on_production_bom(export) -> None:
-    """IN-00004594 -> 0201_10K_1% -> M1 Rear slot 18, straight from the files."""
+    """IN-00004594 -> 0201_10K_1% -> M2 Front slot 32, straight from the files."""
     from services.scan_match import build_code_index, resolve_scan
     from smt_processor import read_file
 
@@ -109,6 +114,6 @@ def test_scan_chain_on_production_bom(export) -> None:
     result = resolve_scan("IN-00004594", index, export)
     assert result.ok
     assert [(f.machine, f.side, f.slot) for f in result.feeders] == [
-        ("M1", SIDE_REAR, 18)
+        ("M2", SIDE_FRONT, 32)
     ]
     assert result.entries[0].part == "0201_10K_1%"

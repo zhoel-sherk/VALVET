@@ -37,6 +37,7 @@ def parse_resistor_token_fields(
     if not cfg.parse_resistors:
         return {}, raw_spec
     spec2 = normalize_for_regex_parsing(raw_spec)
+    spec2 = spec2.replace("\u03a9", "OHM").replace("\u2126", "OHM")
     spec2 = spec2.replace("\\", "/").replace("CHIP RES.(THICK FILM)", "").strip()
 
     package = ""
@@ -84,7 +85,7 @@ def parse_resistor_token_fields(
     if not value:
         for part in parts:
             # Case-sensitive milli: 1m / 2mOHM before IGNORECASE mega paths.
-            m_milli = match(r"^([0-9.]+)m(?:ohm)?$", part)
+            m_milli = match(r"^([0-9.]+)m(?:[Rr]|[Oo][Hh][Mm])?$", part)
             if m_milli:
                 value = f"{m_milli.group(1)}m"
                 break

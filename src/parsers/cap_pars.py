@@ -21,6 +21,7 @@ import logger
 from clean_types import CleanConfig, default_clean_config
 from parsers.bom_text_utils import (
     capacitor_nominal_pf,
+    is_cap_abs_pf_tolerance_token,
     normalize_for_regex_parsing,
     normalize_value_unit,
     preprocess_cap_tokens_for_slash_voltage,
@@ -49,10 +50,11 @@ def try_parse_mlcc_bom_line_slots(
     spec: str, cfg: CleanConfig
 ) -> Optional[Tuple[Dict[str, str], str]]:
     """BOM line with ``<value><PF|NF|UF|F>/<n>V`` (optional ``(0402)`` dielectric) → slots."""
-    s = spec.strip()
+    s = spec.strip().replace("\u00b5", "u").replace("\u03bc", "u")
     vm = search(r"([\d.]+)\s*(PF|NF|UF|F)\s*/\s*([\d.]+)\s*(kV|KV|V)\b", s, I)
     if not vm:
         return None
+    after_value = s[vm.end() :]
     value = normalize_value_unit(
         f"{vm.group(1)}{vm.group(2)}", cap_uf_micro_sign=cfg.cap_uf_micro_sign
     )
@@ -90,7 +92,7 @@ def try_parse_mlcc_bom_line_slots(
     tolerance = ""
     tpl = search(
         r"(?:\+/-|±)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:PF|pF)\b",
-        s,
+        after_value,
         I,
     )
     if tpl:
@@ -98,13 +100,15 @@ def try_parse_mlcc_bom_line_slots(
         nom_pf = capacitor_nominal_pf(f"{vm.group(1)}{vm.group(2).upper()}")
         tolerance = snap_cap_tolerance_pf_to_std_pct(tol_pf, nom_pf)
     if not tolerance:
-        tpf = search(r"(0\.\d+)\s*PF\b", s, I)
+        # Only the text after the value/voltage token can be a tolerance; the
+        # nominal itself (0.5pF/50V) must never be read as one.
+        tpf = search(r"(?<![\d.])(0\.\d+)\s*PF\b", after_value, I)
         if tpf:
             tolerance = normalize_value_unit(
                 f"{tpf.group(1)}PF", cap_uf_micro_sign=cfg.cap_uf_micro_sign
             )
         else:
-            pcts = findall(r"(\d+\.?\d*)\s*%", s)
+            pcts = findall(r"(\d+\.?\d*)\s*%", after_value)
             if pcts:
                 tolerance = f"{pcts[0]}%"
 
@@ -149,6 +153,7 @@ def parse_capacitor_token_fields(
     voltage = ""
     dielectric = ""
     tolerance = ""
+    cap_tokens: list[str] = []
 
     for part in parts:
         if not part:
@@ -186,8 +191,16 @@ def parse_capacitor_token_fields(
                     tolerance = f"{tol}%"
             continue
         if match(r"^[\d\.]+(UF|NF|PF|F)$", part, I):
-            value = part.upper()
+            cap_tokens.append(part)
             continue
+
+    if cap_tokens:
+        ranked = sorted(cap_tokens, key=capacitor_nominal_pf, reverse=True)
+        value = ranked[0].upper()
+        for extra in ranked[1:]:
+            if is_cap_abs_pf_tolerance_token(extra):
+                tolerance = tolerance or extra
+                break
 
     if not value:
         for part in parts:

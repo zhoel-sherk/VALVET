@@ -207,6 +207,10 @@ class MachineLibraryTab(QtWidgets.QWidget):
 
         self._hanwha_editor_window: Optional[QtWidgets.QMainWindow] = None
         self._mdb_load_thread: Optional[HanwhaSqliteImportThread] = None
+        # (path, force) requested while another import thread was still running;
+        # started when that thread finishes. A new request also bumps
+        # _mdb_load_gen so the older result is discarded instead of accepted.
+        self._pending_mdb_load: Optional[tuple[str, bool]] = None
         self._mdb_load_gen = 0
         self._mdb_busy = False
         self._hanwha_cache_dir: str = ""
@@ -498,6 +502,9 @@ class MachineLibraryTab(QtWidgets.QWidget):
 
         if not cache_dir:
             return
+        if self._mdb_load_thread is not None and self._mdb_load_thread.isRunning():
+            self._mdb_load_gen += 1
+            self._pending_mdb_load = None
         self._hanwha_cache_dir = cache_dir
         if mdb_path and os.path.isfile(mdb_path):
             self._mdb_path = mdb_path
@@ -518,6 +525,10 @@ class MachineLibraryTab(QtWidgets.QWidget):
             retry()
 
     def clear_mdb(self) -> None:
+        # Invalidate an in-flight import: its result must not repopulate the
+        # cleared table when it arrives.
+        self._mdb_load_gen += 1
+        self._pending_mdb_load = None
         self._mdb_path = ""
         self._hanwha_df = part_det_rows_to_dataframe([])
         self._show_hanwha_preview(self._hanwha_df)
@@ -533,7 +544,21 @@ class MachineLibraryTab(QtWidgets.QWidget):
         if not self._mdb_path:
             return
         if self._mdb_load_thread is not None and self._mdb_load_thread.isRunning():
+            # Another .mdb import is running. Invalidate its result and queue this
+            # request: silently returning left the old import accepted under the
+            # new path (open_mdb had already changed _mdb_path).
+            self._mdb_load_gen += 1
+            self._pending_mdb_load = (self._mdb_path, bool(force))
+            self._tables_label.setText(
+                "Import queued — waiting for the current .mdb import to finish…"
+            )
+            self._host_log(
+                f"MDB import queued for {os.path.basename(self._mdb_path)} "
+                "(another import is running)",
+                "info",
+            )
             return
+        self._pending_mdb_load = None
         self._mdb_load_gen += 1
         gen = self._mdb_load_gen
         self._tables_label.setText("Importing .mdb → SQLite cache (one-time ODBC)…")
@@ -553,6 +578,7 @@ class MachineLibraryTab(QtWidgets.QWidget):
             self._mdb_path, cache, parent=self, force=force
         )
         thread.load_gen = gen
+        thread.mdb_path = self._mdb_path
         self._mdb_load_thread = thread
         thread.result_ready.connect(
             self._on_mdb_load_finished,
@@ -569,6 +595,10 @@ class MachineLibraryTab(QtWidgets.QWidget):
         thread.start()
 
     def _on_mdb_load_progress(self, pct: int, msg: str) -> None:
+        sender = self.sender()
+        gen = getattr(sender, "load_gen", None)
+        if gen is not None and gen != self._mdb_load_gen:
+            return
         if msg:
             self._tables_label.setText(msg)
         if pct > 0:
@@ -579,6 +609,7 @@ class MachineLibraryTab(QtWidgets.QWidget):
     def _on_mdb_load_finished(self, df: object, err: str) -> None:
         sender = self.sender()
         gen = getattr(sender, "load_gen", None)
+        expected_path = getattr(sender, "mdb_path", None)
         if gen is None:
             # Not one of our load threads (direct call, or a sender without the
             # generation tag). Returning here would swallow the signal, and staying
@@ -594,6 +625,12 @@ class MachineLibraryTab(QtWidgets.QWidget):
                 f"Discarding stale MDB load result (gen {gen}, current "
                 f"{self._mdb_load_gen})",
                 "debug",
+            )
+            return
+        elif expected_path and str(expected_path) != str(self._mdb_path):
+            self._host_log(
+                f"Discarding MDB load result for a different path (gen {gen})",
+                "warning",
             )
             return
         self._set_mdb_busy(False)
@@ -622,11 +659,25 @@ class MachineLibraryTab(QtWidgets.QWidget):
             retry()
 
     def _on_mdb_load_thread_finished(self) -> None:
-        t = self._mdb_load_thread
-        self._mdb_load_thread = None
+        sender = self.sender()
+        current = self._mdb_load_thread
+        t = sender if sender is not None else current
+        if current is t:
+            self._mdb_load_thread = None
         if t is not None:
-            t.wait(5000)
-            t.deleteLater()
+            try:
+                t.wait(5000)
+                t.deleteLater()
+            except RuntimeError:
+                pass
+        pending = self._pending_mdb_load
+        if pending is not None and self._mdb_path:
+            self._pending_mdb_load = None
+            # Keep busy until the queued import starts (start sets it again).
+            self._start_mdb_load(force=pending[1])
+            return
+        if self._mdb_load_thread is None:
+            self._set_mdb_busy(False)
 
     def _reload_part_det(self) -> None:
         if not self._mdb_path:

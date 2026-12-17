@@ -118,96 +118,134 @@ def _write_text(path: Path, text: str) -> None:
         raise HanwhaSaveError(f"Could not write {path}") from e
 
 
-def _save_part_pyodbc(mdb_path: Path, df: pd.DataFrame) -> None:
-    conn = None
-    try:
-        try:
-            conn = connect_mdb(mdb_path)
-        except AccessOdbcError as e:
-            raise HanwhaSaveError(str(e)) from e
+def _connect_tx(mdb_path: Path):
+    """Open an ODBC connection in explicit-transaction mode.
 
-        rows = dataframe_to_rows(df)
+    ``connect_mdb`` returns autocommit connections (Access rejects the
+    SQLSetConnectAttr used by pyodbc.connect for some drivers). DELETE + INSERT
+    must be one transaction: without this, a failed insert leaves the table
+    empty/truncated and rollback() is a no-op.
+    """
+    try:
+        conn = connect_mdb(mdb_path)
+    except AccessOdbcError as e:
+        raise HanwhaSaveError(str(e)) from e
+    try:
+        conn.autocommit = False
+    except Exception as e:
+        try:
+            conn.close()
+        finally:
+            pass
+        raise HanwhaSaveError(f"ODBC driver cannot start a transaction: {e}") from e
+    return conn
+
+
+def _write_part_rows(cur, df: pd.DataFrame) -> None:
+    rows = dataframe_to_rows(df)
+    cur.execute("DELETE FROM [PART_Det]")
+    for partname, profilename, partdesc, conf, used, vid in rows:
+        cur.execute(
+            "INSERT INTO [PART_Det] ([PARTNAME], [PROFILENAME], [PARTDESC], "
+            "[CONFIDENCE_LEVEL], [USED_MACHINE_SET], [VENDORID]) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (partname, profilename, partdesc, conf, used, vid),
+        )
+
+
+def _write_profile_patches(cur, enriched: pd.DataFrame) -> None:
+    patches = build_patch_tables(enriched)
+    pd_tbl = patches["PROFILE_Det"]
+    for _, row in pd_tbl.iterrows():
+        fn = row.get("PROFILENAME")
+        if pd.isna(fn) or str(fn).strip() == "":
+            continue
+        sets: list[str] = []
+        vals: list[object] = []
+        if "PARENTPROFILE" in row.index and pd.notna(row["PARENTPROFILE"]):
+            sets.append("[PARENTPROFILE]=?")
+            vals.append(row["PARENTPROFILE"])
+        if "UPDPARTGROUPID" in row.index and pd.notna(row["UPDPARTGROUPID"]):
+            sets.append("[UPDPARTGROUPID]=?")
+            vals.append(int(row["UPDPARTGROUPID"]))
+        if sets:
+            vals.append(str(fn).strip())
+            sql = f"UPDATE [PROFILE_Det] SET {', '.join(sets)} WHERE [PROFILENAME]=?"
+            cur.execute(sql, tuple(vals))
+
+    com_tbl = patches["PROFILECOMDATA"]
+    for _, row in com_tbl.iterrows():
+        fn = row.get("PROFILENAME")
+        if (
+            pd.isna(fn)
+            or "FEEDINGSPEEDLEVEL" not in row.index
+            or pd.isna(row["FEEDINGSPEEDLEVEL"])
+        ):
+            continue
+        cur.execute(
+            "UPDATE [PROFILECOMDATA_Det] SET [FEEDINGSPEEDLEVEL]=? WHERE [PROFILENAME]=?",
+            (int(row["FEEDINGSPEEDLEVEL"]), str(fn).strip()),
+        )
+
+    qh_tbl = patches["Q_HANDDATA"]
+    for _, row in qh_tbl.iterrows():
+        fn = row.get("PROFILENAME")
+        if (
+            pd.isna(fn)
+            or "OVERALL_SPEED_LEVEL" not in row.index
+            or pd.isna(row["OVERALL_SPEED_LEVEL"])
+        ):
+            continue
+        cur.execute(
+            "UPDATE [Q_HANDDATA_Det] SET [OVERALL_SPEED_LEVEL]=? WHERE [PROFILENAME]=?",
+            (int(row["OVERALL_SPEED_LEVEL"]), str(fn).strip()),
+        )
+
+
+def _save_part_pyodbc(mdb_path: Path, df: pd.DataFrame) -> None:
+    conn = _connect_tx(mdb_path)
+    try:
         cur = conn.cursor()
         try:
-            cur.execute("DELETE FROM [PART_Det]")
-            for partname, profilename, partdesc, conf, used, vid in rows:
-                cur.execute(
-                    "INSERT INTO [PART_Det] ([PARTNAME], [PROFILENAME], [PARTDESC], [CONFIDENCE_LEVEL], [USED_MACHINE_SET], [VENDORID]) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (partname, profilename, partdesc, conf, used, vid),
-                )
+            _write_part_rows(cur, df)
             conn.commit()
         except Exception as e:
             conn.rollback()
             raise HanwhaSaveError(f"ODBC PART_Det write failed: {e}") from e
     finally:
-        if conn is not None:
-            conn.close()
+        conn.close()
 
 
 def _save_profiles_pyodbc(mdb_path: Path, enriched: pd.DataFrame) -> None:
-    patches = build_patch_tables(enriched)
-    conn = None
+    conn = _connect_tx(mdb_path)
     try:
-        try:
-            conn = connect_mdb(mdb_path)
-        except AccessOdbcError as e:
-            raise HanwhaSaveError(str(e)) from e
         cur = conn.cursor()
         try:
-            pd_tbl = patches["PROFILE_Det"]
-            for _, row in pd_tbl.iterrows():
-                fn = row.get("PROFILENAME")
-                if pd.isna(fn) or str(fn).strip() == "":
-                    continue
-                sets: list[str] = []
-                vals: list[object] = []
-                if "PARENTPROFILE" in row.index and pd.notna(row["PARENTPROFILE"]):
-                    sets.append("[PARENTPROFILE]=?")
-                    vals.append(row["PARENTPROFILE"])
-                if "UPDPARTGROUPID" in row.index and pd.notna(row["UPDPARTGROUPID"]):
-                    sets.append("[UPDPARTGROUPID]=?")
-                    vals.append(int(row["UPDPARTGROUPID"]))
-                if sets:
-                    vals.append(str(fn).strip())
-                    sql = f"UPDATE [PROFILE_Det] SET {', '.join(sets)} WHERE [PROFILENAME]=?"
-                    cur.execute(sql, tuple(vals))
-
-            com_tbl = patches["PROFILECOMDATA"]
-            for _, row in com_tbl.iterrows():
-                fn = row.get("PROFILENAME")
-                if (
-                    pd.isna(fn)
-                    or "FEEDINGSPEEDLEVEL" not in row.index
-                    or pd.isna(row["FEEDINGSPEEDLEVEL"])
-                ):
-                    continue
-                cur.execute(
-                    "UPDATE [PROFILECOMDATA_Det] SET [FEEDINGSPEEDLEVEL]=? WHERE [PROFILENAME]=?",
-                    (int(row["FEEDINGSPEEDLEVEL"]), str(fn).strip()),
-                )
-
-            qh_tbl = patches["Q_HANDDATA"]
-            for _, row in qh_tbl.iterrows():
-                fn = row.get("PROFILENAME")
-                if (
-                    pd.isna(fn)
-                    or "OVERALL_SPEED_LEVEL" not in row.index
-                    or pd.isna(row["OVERALL_SPEED_LEVEL"])
-                ):
-                    continue
-                cur.execute(
-                    "UPDATE [Q_HANDDATA_Det] SET [OVERALL_SPEED_LEVEL]=? WHERE [PROFILENAME]=?",
-                    (int(row["OVERALL_SPEED_LEVEL"]), str(fn).strip()),
-                )
-
+            _write_profile_patches(cur, enriched)
             conn.commit()
         except Exception as e:
             conn.rollback()
             raise HanwhaSaveError(f"ODBC profile tables failed: {e}") from e
     finally:
-        if conn is not None:
-            conn.close()
+        conn.close()
+
+
+def _save_library_pyodbc(
+    mdb_path: Path, part_df: pd.DataFrame, enriched: pd.DataFrame
+) -> None:
+    """Write PART_Det and profile/speed patches in one transaction."""
+    conn = _connect_tx(mdb_path)
+    try:
+        cur = conn.cursor()
+        try:
+            _write_part_rows(cur, part_df)
+            _write_profile_patches(cur, enriched)
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            raise HanwhaSaveError(f"ODBC library write failed: {e}") from e
+    finally:
+        conn.close()
 
 
 def save_enriched_library(
@@ -258,8 +296,7 @@ def save_enriched_library(
 
     if sys.platform == "win32":
         try:
-            _save_part_pyodbc(mdb_p, part_only)
-            _save_profiles_pyodbc(mdb_p, enriched_df)
+            _save_library_pyodbc(mdb_p, part_only, enriched_df)
             return SaveResult(backup_path=bak, mode="mdb_pyodbc", exported_paths=paths)
         except HanwhaSaveError as e:
             raise HanwhaSaveError(

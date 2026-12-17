@@ -177,6 +177,8 @@ class BomTabMixin:
     def _clear_bom_workspace(self) -> None:
         self._prune_session_links_for_bom(self._bom_session_key())
         self._merge_stale = True
+        if hasattr(self, "_invalidate_cross_check"):
+            self._invalidate_cross_check()
         self._bom_df = None
         self._bom_source_path = ""
         self._bom_dirty = False
@@ -195,6 +197,9 @@ class BomTabMixin:
         )
         self._hide_merge_cross_check_ok_banner()
         self._profile_restore_bom_mappings = None
+        scan = getattr(self, "_scan_tab", None)
+        if scan is not None and hasattr(scan, "on_sources_changed"):
+            scan.on_sources_changed()
         self._log(self.ui_tr("msg.bom_cleared"), "info")
 
     def _warn_dropped_mapping_profile(

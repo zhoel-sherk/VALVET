@@ -182,8 +182,8 @@ class ValvetTui(App):
         _put(s.pnp_mappings, "REF", "pnp_ref")
         _put(s.pnp_mappings, "X", "pnp_x")
         _put(s.pnp_mappings, "Y", "pnp_y")
-        _put(s.bom_mappings, "Rotation", "pnp_rot")
-        _put(s.bom_mappings, "Layer", "pnp_layer")
+        _put(s.pnp_mappings, "Rotation", "pnp_rot")
+        _put(s.pnp_mappings, "Layer", "pnp_layer")
         _put(s.pnp_mappings, "Footprint", "pnp_foot")
 
     def _show_df(self, df, *, title: str = "Preview") -> None:
@@ -284,9 +284,10 @@ class ValvetTui(App):
         if not path.lower().endswith((".xlsx", ".xls", ".csv")):
             path = str(Path(path).with_suffix(".xlsx"))
         try:
-            if self.session.merge_df is None:
-                self._read_maps()
-                merge_and_check(self.session)
+            # Re-read mappings and refresh merge so edits between Save clicks
+            # are not exported from a stale merge_df.
+            self._read_maps()
+            merge_and_check(self.session)
             export_merge(self.session, path)
             self._log(f"Wrote {path}")
         except Exception as exc:

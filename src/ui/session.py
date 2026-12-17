@@ -398,6 +398,16 @@ class SessionMixin:
             self.bom_model.update_dataframe(self._bom_df)
             self._loading_working_copy = False
             self._bom_dirty = True
+            from ui.project_tab import configure_path_label
+
+            bom_path = str(meta.get("bom_path") or "")
+            self._bom_source_path = bom_path
+            if hasattr(self, "bom_path_label"):
+                configure_path_label(
+                    self.bom_path_label,
+                    bom_path,
+                    empty_text=self.ui_tr("project.no_file"),
+                )
             bm = meta.get("bom_mappings")
             if isinstance(bm, list):
                 self._profile_restore_bom_mappings = [str(x) for x in bm]
@@ -409,6 +419,25 @@ class SessionMixin:
             self.pnp_model.update_dataframe(self._pnp_df)
             self._loading_working_copy = False
             self._pnp_dirty = True
+            from ui.project_tab import configure_path_label
+
+            identity = str(meta.get("pnp_identity") or "")
+            primary, _sep, from_identity = identity.partition("\n+pnp_merge:\n")
+            secondary = str(meta.get("pnp_secondary") or from_identity or "")
+            self._pnp_source_path = primary.strip()
+            self._pnp_secondary_path = secondary.strip()
+            if hasattr(self, "pnp_path_label"):
+                configure_path_label(
+                    self.pnp_path_label,
+                    self._pnp_source_path,
+                    empty_text=self.ui_tr("project.no_file"),
+                )
+            if hasattr(self, "pnp_path2_label"):
+                configure_path_label(
+                    self.pnp_path2_label,
+                    self._pnp_secondary_path,
+                    empty_text=self.ui_tr("project.no_file"),
+                )
             pm = meta.get("pnp_mappings")
             if isinstance(pm, list):
                 self._profile_restore_pnp_mappings = [str(x) for x in pm]
@@ -428,6 +457,8 @@ class SessionMixin:
         extra = data.get("extra_members") or {}
         if extra:
             self._pack_restore_extra_members(extra)
+        if hasattr(self, "_invalidate_cross_check"):
+            self._invalidate_cross_check()
         self._refresh_pcb_preview_from_ui()
         self._log(self.ui_tr("debug.loaded_boomerpack", path=path), "info")
 

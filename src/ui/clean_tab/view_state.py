@@ -141,6 +141,8 @@ class CleanViewStateMixin:
             return
         if getattr(self, "_clean_last_preview", None):
             self._clean_preview_stale = True
+            if hasattr(self, "btn_clean_apply"):
+                self.btn_clean_apply.setEnabled(False)
         self._hide_clean_apply_banner()
         self._refresh_clean_stale_badge()
         self._sync_clean_primary_buttons()
@@ -151,6 +153,8 @@ class CleanViewStateMixin:
         self._hide_clean_apply_banner()
         if getattr(self, "_clean_last_preview", None):
             self._clean_preview_stale = True
+            if hasattr(self, "btn_clean_apply"):
+                self.btn_clean_apply.setEnabled(False)
         self._refresh_clean_stale_badge()
         self._sync_clean_primary_buttons()
         self._update_clean_rules_summary()

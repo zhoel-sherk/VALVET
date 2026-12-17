@@ -115,35 +115,29 @@ def test_cache_is_fresh_mtime(tmp_path: Path) -> None:
     src.write_bytes(b"fake")
     cache = tmp_path / "hanwha_lib"
     cache.mkdir()
-    (cache / "vision.sqlite").write_bytes(b"x")
-    st = src.stat()
-    hanwha_cache.meta_path(cache).write_text(
-        json.dumps(
-            {
-                "source_path": str(src.resolve()),
-                "source_mtime": st.st_mtime,
-                "source_mtime_ns": st.st_mtime_ns,
-                "source_size": st.st_size,
-            }
-        ),
-        encoding="utf-8",
-    )
+    _seed_vision_sqlite(cache)
+
+    def _meta() -> None:
+        st = src.stat()
+        hanwha_cache.meta_path(cache).write_text(
+            json.dumps(
+                {
+                    "source_path": str(src.resolve()),
+                    "source_mtime": st.st_mtime,
+                    "source_mtime_ns": st.st_mtime_ns,
+                    "source_size": st.st_size,
+                    "source_sha256": hanwha_cache.file_sha256(src),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _meta()
     assert hanwha_cache.cache_is_fresh(src, cache)
     src.write_bytes(b"fake2")
     assert not hanwha_cache.cache_is_fresh(src, cache)
     src.write_bytes(b"fake")
-    st = src.stat()
-    hanwha_cache.meta_path(cache).write_text(
-        json.dumps(
-            {
-                "source_path": str(src.resolve()),
-                "source_mtime": st.st_mtime,
-                "source_mtime_ns": st.st_mtime_ns,
-                "source_size": st.st_size,
-            }
-        ),
-        encoding="utf-8",
-    )
+    _meta()
     assert hanwha_cache.cache_is_fresh(src, cache)
     ns = src.stat().st_mtime_ns + 1_000_000
     os.utime(src, ns=(ns, ns))

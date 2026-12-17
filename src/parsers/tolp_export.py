@@ -20,8 +20,10 @@ returning an empty list.
 
 from __future__ import annotations
 
+import csv
+import io
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -53,7 +55,7 @@ _MFB_SECTION = re.compile(rb"[\x02-\x14](M\d+|Machine\d+)[\x00\x01]{3,4}\x01([FR
 _MFB_TYPE = re.compile(
     rb"(?:TapeFeeder\d*mm[A-Z]*|TapeFeeder|STF-\d+[A-Z]?|TrayFeeder|Tray|StickFeeder|Stick)"
 )
-_MFB_PART = re.compile(r"[A-Za-z0-9_.%+/-]+")
+_MFB_PART = re.compile(r"[A-Za-z0-9_.%+/\-,:;@#()]+")
 #: Physical slots consumed by one feeder of that width (T-OLP FeederBase).
 #: The 32 mm row is confirmed by M4 Front: 32 mm at 7, then 44 mm at 11.
 _TAPE_WIDTH = {
@@ -294,6 +296,8 @@ def _iter_pcb(folder: Path) -> list[Path]:
 
 
 def _is_part_name(text: str) -> bool:
+    if any(ch.isspace() for ch in text):
+        return False
     if any(text.startswith(prefix) for prefix in _NON_PART_PREFIXES):
         return False
     if re.fullmatch(r"M\d+|Machine\d+", text):
@@ -347,9 +351,9 @@ def _mfb_start_slot(
     type_name: str,
 ) -> int | None:
     """Explicit slot of the first feeder, when its record layout is known."""
-    if "8mm" in type_name:
+    if re.search(r"(?<!\d)8mm", type_name):
         offset, size = 273, 4
-    elif type_name.startswith("STF-") or "Tray" in type_name:
+    elif type_name.startswith("STF-") or "Tray" in type_name or "Stick" in type_name:
         offset, size = 116, 4
     else:
         return None
@@ -366,10 +370,45 @@ def _specific_mfb_type(token: bytes) -> bool:
     return "mm" in text or text.startswith("STF-") or "Tray" in text or "Stick" in text
 
 
+def _is_tray_type(type_name: str) -> bool:
+    return type_name.startswith("STF-") or "Tray" in type_name or "Stick" in type_name
+
+
+def _mfb_explicit_slot(
+    data: bytes,
+    part_offset: int,
+    type_name: str,
+    type_start: int,
+) -> int | None:
+    """Per-record slot from the ``.mfb`` record layout, or None.
+
+    Tape feeders keep the explicit slot in the record header 69 bytes before
+    the last length-prefixed type token; tray/STF records use the legacy
+    offset 116 before the part name. Returns None when out of range.
+    """
+    if _is_tray_type(type_name):
+        pos = part_offset - 116
+        if pos < 0:
+            return None
+        value = int.from_bytes(data[pos : pos + 4], "little")
+        return value if 1 <= value <= 999 else None
+    pos = type_start - 69
+    if pos < 0:
+        return None
+    value = int.from_bytes(data[pos : pos + 4], "little")
+    return value if 0 <= value <= 999 else None
+
+
 def _parse_mfb_file(
     path: Path, *, front_is_one: bool
 ) -> tuple[list[TolpFeeder], dict[str, str], list[str]]:
-    """Parse one ``.mfb`` feeder-base file."""
+    """Parse one ``.mfb`` feeder-base file.
+
+    ``front_is_one`` is deliberately not applied to explicit ``F``/``R``
+    section letters (only to the ``.PCB`` side byte); swapping it used to
+    invert every Rear/Front feeder.
+    """
+    del front_is_one
     data = path.read_bytes()
     sections: list[tuple[int, str, str]] = []
     for match in _MFB_SECTION.finditer(data):
@@ -380,39 +419,364 @@ def _parse_mfb_file(
     feeders: list[TolpFeeder] = []
     machines: dict[str, str] = {}
     warnings: list[str] = []
+    if not sections:
+        warnings.append(
+            f"{path.name}: no machine feeder sections found "
+            "(truncated or not a .mfb export)"
+        )
+    seen_sides: set[tuple[str, str]] = set()
     for index, (start, machine, raw_side) in enumerate(sections):
         end = sections[index + 1][0] if index + 1 < len(sections) else len(data)
-        side = SIDE_FRONT if (raw_side == "F") == front_is_one else SIDE_REAR
+        side = SIDE_FRONT if raw_side == "F" else SIDE_REAR
         parts = _mfb_part_names(data, start, end)
         if not parts:
+            if end - start > 64:
+                warnings.append(
+                    f"{path.name}: {machine}/{raw_side} section has no recognised "
+                    "feeder part names (skipped)"
+                )
             continue
+        side_key = (_norm_machine_key(machine), side)
+        if side_key in seen_sides:
+            warnings.append(
+                f"{path.name}: duplicate non-empty {machine}/{side} section "
+                f"at offset {start} (records added)"
+            )
+        seen_sides.add(side_key)
         types = list(_MFB_TYPE.finditer(data, start, end))
-        rows: list[tuple[int, str, str]] = []
+        rows: list[tuple[int, str, str, int]] = []
         for part_offset, part in parts:
             before = [t for t in types if t.start() < part_offset]
             specific = [t for t in before if _specific_mfb_type(t.group())]
             chosen = specific[-1] if specific else (before[-1] if before else None)
-            type_name = chosen.group().decode("ascii") if chosen is not None else ""
-            rows.append((part_offset, part, type_name))
+            type_name = (
+                chosen.group().decode("ascii", "ignore") if chosen is not None else ""
+            )
+            type_start = chosen.start() if chosen is not None else 0
+            if not type_name:
+                warnings.append(
+                    f"{path.name}: {machine}/{raw_side} {part}: feeder type "
+                    "missing; slot may be approximate"
+                )
+            rows.append((part_offset, part, type_name, type_start))
+
+        # Explicit per-record slots are authoritative. Wide tape varieties can
+        # store zero-based positions; when the first/section field is 0, shift
+        # all explicit slots by one. Tray/STF records use offset 116 and are
+        # accepted as explicit only when the sequence is unique and in range
+        # (some tray variants carry duplicate/placeholder rows there and fall
+        # back to cumulative widths).
+        raw_slots: list[int | None] = []
+        for part_offset, part, type_name, type_start in rows:
+            if "Camera" in type_name:
+                raw_slots.append(None)
+                continue
+            if _is_tray_type(type_name):
+                pos = part_offset - 116
+                ns = 4
+            else:
+                pos = type_start - 69
+                ns = 4
+            if pos >= 0 and pos + ns <= len(data):
+                value = int.from_bytes(data[pos : pos + ns], "little")
+                raw_slots.append(value if 0 <= value <= 999 else None)
+            else:
+                raw_slots.append(None)
+
+        non_camera_raw = [
+            slot
+            for (_off, _part, type_name, _ts), slot in zip(rows, raw_slots)
+            if "Camera" not in type_name and slot is not None
+        ]
+        section_zero_based = bool(non_camera_raw and non_camera_raw[0] == 0)
+
+        tray_idx = [
+            i
+            for i, (_o, _p, type_name, _ts) in enumerate(rows)
+            if _is_tray_type(type_name)
+        ]
+        tray_explicit: dict[int, int] = {}
+        tray_raw = [raw_slots[i] for i in tray_idx]
+        non_tray_slots = [
+            int(slot) + (1 if section_zero_based else 0)
+            for (_off, _part, type_name, _ts), slot in zip(rows, raw_slots)
+            if not _is_tray_type(type_name)
+            and "Camera" not in type_name
+            and slot is not None
+        ]
+        if tray_idx and all(v is not None for v in tray_raw):
+            shift = 1 if bool(tray_raw and tray_raw[0] == 0) else 0
+            vals = [int(v) + shift for v in tray_raw if v is not None]
+            if (
+                all(1 <= v <= 999 for v in vals)
+                and len(set(vals)) == len(vals)
+                and not (set(vals) & set(non_tray_slots))
+            ):
+                tray_explicit = dict(zip(tray_idx, vals))
+
         first_type = rows[0][2]
-        slot = _mfb_start_slot(data, rows[0][0], first_type) or 1
-        for part_offset, part, type_name in rows:
+        fallback_slot = _mfb_start_slot(data, rows[0][0], first_type) or 1
+        for i, ((part_offset, part, type_name, type_start), raw_slot) in enumerate(
+            zip(rows, raw_slots)
+        ):
             if "Camera" in type_name:
                 continue
+            width = _mfb_width(type_name)
+            if _is_tray_type(type_name) and i in tray_explicit:
+                slot = tray_explicit[i]
+            elif _is_tray_type(type_name):
+                slot = fallback_slot
+            elif raw_slot is not None:
+                slot = raw_slot + (1 if section_zero_based else 0)
+                if slot < 1:
+                    slot = fallback_slot
+            else:
+                slot = fallback_slot
+                warnings.append(
+                    f"{path.name}: {machine}/{raw_side} {part}: explicit slot "
+                    "missing; using cumulative position"
+                )
             feeders.append(
                 TolpFeeder(machine=machine, model="", side=side, slot=slot, part=part)
             )
-            slot += _mfb_width(type_name)
+            fallback_slot = slot + width
         machines.setdefault(machine, "")
     return feeders, machines, warnings
 
 
 def _iter_mfb(folder: Path) -> list[Path]:
+    """Top-level ``.mfb`` files of the selected job folder.
+
+    Recursive scanning used to merge unrelated boards from nested job folders
+    (SILVER, examples root) by mtime; selecting a job folder must only consume
+    that job's direct files. Equal mtimes tie-break by filename.
+    """
+    files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".mfb"]
     return sorted(
-        (p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".mfb"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
+        files,
+        key=lambda p: (-p.stat().st_mtime_ns, p.name.casefold()),
     )
+
+
+_FEEDER_CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
+    "machine": ("machine", "machinename", "machine_name", "machine id", "machineid"),
+    "model": ("model", "machine model", "machinemodel", "machine_model"),
+    "side": ("side", "board side", "boardside", "side_name"),
+    "slot": ("slot", "slotno", "slot no", "no", "no.", "position", "feeder slot"),
+    "part": (
+        "part",
+        "partname",
+        "part name",
+        "part_name",
+        "mpn",
+        "pn",
+        "component",
+    ),
+    "width": ("width", "widthmm", "width_mm", "feeder width", "feeder_width"),
+    "feeder_type": (
+        "feeder_type",
+        "feeder type",
+        "type",
+        "feeder",
+    ),
+}
+
+
+def _csv_header_key(raw: object) -> str:
+    text = str(raw or "").strip().strip('"').strip().lower()
+    text = re.sub(r"\s+", " ", text)
+    return text
+
+
+def _feeder_csv_columns(header: Sequence[str]) -> dict[str, int]:
+    normalized = [_csv_header_key(h) for h in header]
+    found: dict[str, int] = {}
+    for logical, aliases in _FEEDER_CSV_HEADER_ALIASES.items():
+        for alias in aliases:
+            if alias in normalized:
+                found[logical] = normalized.index(alias)
+                break
+    return found
+
+
+def _is_feeder_csv_header(line: str) -> bool:
+    try:
+        row = next(csv.reader([line]))
+    except csv.Error:
+        return False
+    cols = _feeder_csv_columns(row)
+    return {"machine", "side", "slot", "part"} <= set(cols)
+
+
+def _normalize_csv_side(raw: object) -> str | None:
+    s = _csv_header_key(raw)
+    if s in {"f", "front", "frontside", "top", "topside", "t", "1"}:
+        return SIDE_FRONT
+    if s in {"r", "rear", "rearside", "back", "backside", "bottom", "b", "2"}:
+        return SIDE_REAR
+    if "front" in s:
+        return SIDE_FRONT
+    if "rear" in s or "back" in s:
+        return SIDE_REAR
+    return None
+
+
+def _read_feeder_csv_text(path: Path) -> str:
+    data = path.read_bytes()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise TolpExportError(f"{path.name}: cannot decode CSV feeder base")
+
+
+def _parse_feeder_csv(
+    path: Path, *, machines_eoj: Sequence[tuple[str, str]]
+) -> tuple[list[TolpFeeder], dict[str, str], list[str]]:
+    """Parse a user/export CSV feeder base into the same ``TolpFeeder`` model.
+
+    Required header columns: machine, side, slot, part (or partname).
+    Optional: model, width, feeder_type. Cells are read as text so leading
+    zeros and part spellings survive; validation errors name the CSV row.
+    """
+    try:
+        text = _read_feeder_csv_text(path)
+    except OSError as exc:
+        raise TolpExportError(f"Cannot read {path.name}: {exc}") from exc
+    reader = csv.reader(io.StringIO(text))
+    header: list[str] | None = None
+    header_line = 0
+    for line_no, row in enumerate(reader, start=1):
+        if not row or not any(str(c).strip() for c in row):
+            continue
+        if str(row[0]).lstrip().startswith("#"):
+            continue
+        header = [str(c) for c in row]
+        header_line = line_no
+        break
+    if header is None:
+        raise TolpExportError(f"{path.name}: empty CSV feeder base")
+    cols = _feeder_csv_columns(header)
+    missing = [k for k in ("machine", "side", "slot", "part") if k not in cols]
+    if missing:
+        raise TolpExportError(
+            f"{path.name}: CSV feeder base is missing required column(s): "
+            f"{', '.join(missing)} (need machine, side, slot, part/partname)"
+        )
+
+    eoj_models = {name: model for name, model in machines_eoj if model}
+    feeders: list[TolpFeeder] = []
+    machines: dict[str, str] = {}
+    warnings: list[str] = []
+    seen: set[tuple[str, str, int]] = set()
+    errors: list[str] = []
+    for row in reader:
+        line_no = reader.line_num
+        if not row or not any(str(c).strip() for c in row):
+            continue
+        if str(row[0]).lstrip().startswith("#"):
+            continue
+        rownum = line_no - header_line
+
+        def cell(logical: str) -> str:
+            idx = cols.get(logical)
+            if idx is None or idx >= len(row):
+                return ""
+            return str(row[idx]).strip()
+
+        machine = cell("machine")
+        if not machine:
+            errors.append(f"row {rownum}: machine is empty")
+            continue
+        slot_text = cell("slot")
+        try:
+            slot = int(slot_text)
+        except ValueError:
+            errors.append(f"row {rownum}: slot {slot_text!r} is not an integer")
+            continue
+        if not 1 <= slot <= 999:
+            errors.append(f"row {rownum}: slot {slot} is outside 1..999")
+            continue
+        side = _normalize_csv_side(cell("side"))
+        if side is None:
+            errors.append(f"row {rownum}: side {cell('side')!r} is not Front/Rear")
+            continue
+        part = cell("part")
+        if not part:
+            errors.append(f"row {rownum}: part is empty")
+            continue
+        if any(ord(ch) < 32 for ch in part):
+            errors.append(f"row {rownum}: part contains a control character")
+            continue
+        width_text = cell("width")
+        if width_text:
+            try:
+                width = float(width_text)
+            except ValueError:
+                errors.append(f"row {rownum}: width {width_text!r} is not numeric")
+                continue
+            if not 0 < width <= 200:
+                errors.append(f"row {rownum}: width {width} is outside 0..200 mm")
+                continue
+        model = cell("model") or machines.get(machine) or eoj_models.get(machine, "")
+        machines.setdefault(machine, model)
+        if model and not machines.get(machine):
+            machines[machine] = model
+        key = (machine, side, slot)
+        if key in seen:
+            warnings.append(
+                f"{path.name}: duplicate {machine}/{side} slot {slot} - kept the first"
+            )
+            continue
+        seen.add(key)
+        feeders.append(
+            TolpFeeder(machine=machine, model=model, side=side, slot=slot, part=part)
+        )
+    if errors:
+        sample = "; ".join(errors[:8])
+        more = f" (+{len(errors) - 8} more)" if len(errors) > 8 else ""
+        raise TolpExportError(f"{path.name}: invalid CSV feeder base: {sample}{more}")
+    if not feeders:
+        warnings.append(f"{path.name}: CSV feeder base has no feeder rows")
+    return feeders, machines, warnings
+
+
+def _feeder_csv_candidates(folder: Path) -> list[Path]:
+    out: list[Path] = []
+    try:
+        paths = sorted(
+            (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".csv"),
+            key=lambda p: p.name.casefold(),
+        )
+    except OSError:
+        return out
+    for p in paths:
+        try:
+            with p.open("r", encoding="utf-8-sig", errors="replace") as f:
+                for line in f:
+                    if line.strip() and not line.lstrip().startswith("#"):
+                        if _is_feeder_csv_header(line):
+                            out.append(p)
+                        break
+        except OSError:
+            continue
+    return out
+
+
+def list_tolp_exports(folder: str | Path) -> list[Path]:
+    """Top-level job files the operator can pick explicitly for Scan."""
+    p = Path(folder).expanduser()
+    if p.is_file():
+        return [p]
+    if not p.is_dir():
+        return []
+    out = list(_iter_mfb(p))
+    out.extend(_feeder_csv_candidates(p))
+    for ext in ("*.eoj",):
+        out.extend(sorted(p.glob(ext), key=lambda x: x.name.casefold()))
+    out.extend(_iter_pcb(p))
+    return out
 
 
 def _load_mfb_export(
@@ -439,14 +803,24 @@ def _load_mfb_export(
             warnings.append(f"{path.name}: cannot read ({exc})")
             continue
         warnings.extend(file_warnings)
-        fresh = [f for f in file_feeders if (f.machine, f.side) not in seen]
+        fresh = [
+            f
+            for f in file_feeders
+            if (_norm_machine_key(f.machine), f.side) not in seen
+        ]
+        duplicated = sorted(
+            {
+                f"{f.machine}{f.side}"
+                for f in file_feeders
+                if (_norm_machine_key(f.machine), f.side) in seen
+            }
+        )
+        if duplicated:
+            warnings.append(
+                f"{path.name}: machine sides already defined by a newer "
+                f".mfb file, skipped: {', '.join(duplicated)}"
+            )
         if not fresh:
-            if file_feeders:
-                duplicated = sorted({f"{f.machine}{f.side}" for f in file_feeders})
-                warnings.append(
-                    f"{path.name}: machine sides already defined by a newer "
-                    f".mfb file, skipped: {', '.join(duplicated)}"
-                )
             continue
         for feeder in fresh:
             feeders.append(
@@ -459,7 +833,7 @@ def _load_mfb_export(
                 )
             )
         for feeder in fresh:
-            seen.add((feeder.machine, feeder.side))
+            seen.add((_norm_machine_key(feeder.machine), feeder.side))
         machines.update(file_machines)
     if not feeders:
         warnings.append("no feeder sections found in .mfb files")
@@ -500,31 +874,57 @@ def _parse_pcb_paths(
     return feeders, machine_models
 
 
+def _norm_machine_key(machine: str) -> str:
+    m = re.fullmatch(r"(?i)machine(\d+)", str(machine).strip())
+    if m:
+        return f"M{m.group(1)}"
+    return str(machine).strip().upper()
+
+
 def _compare_feeder_sets(
-    mfb_feeders: Sequence[TolpFeeder], pcb_feeders: Sequence[TolpFeeder]
+    mfb_feeders: Sequence[TolpFeeder],
+    pcb_feeders: Sequence[TolpFeeder],
+    *,
+    name_a: str = ".mfb",
+    name_b: str = ".PCB",
 ) -> list[str]:
-    """Warn when the two sources disagree on a part they both contain."""
-    mfb_map: dict[tuple[str, str, str], list[int]] = {}
-    pcb_map: dict[tuple[str, str, str], list[int]] = {}
-    for target, feeders in ((mfb_map, mfb_feeders), (pcb_map, pcb_feeders)):
+    """Warn when two sources disagree (normalized machine/side/part)."""
+    a_map: dict[tuple[str, str, str], list[int]] = {}
+    b_map: dict[tuple[str, str, str], list[int]] = {}
+    for target, feeders in ((a_map, mfb_feeders), (b_map, pcb_feeders)):
         for feeder in feeders:
-            key = (feeder.machine, feeder.side, feeder.part)
+            key = (
+                _norm_machine_key(feeder.machine),
+                feeder.side,
+                " ".join(str(feeder.part).split()).casefold(),
+            )
             target.setdefault(key, []).append(feeder.slot)
-    common = set(mfb_map) & set(pcb_map)
+    common = set(a_map) & set(b_map)
     diffs = [
-        (key, sorted(mfb_map[key]), sorted(pcb_map[key]))
+        (key, sorted(a_map[key]), sorted(b_map[key]))
         for key in common
-        if sorted(mfb_map[key]) != sorted(pcb_map[key])
+        if sorted(a_map[key]) != sorted(b_map[key])
     ]
-    if not diffs:
-        return []
-    sample = ", ".join(
-        f"{machine}/{side} {part}: mfb {slots_a} vs pcb {slots_b}"
-        for (machine, side, part), slots_a, slots_b in diffs[:5]
-    )
-    return [
-        f".mfb and .PCB disagree on {len(diffs)} feeder part(s); using .mfb ({sample})"
-    ]
+    warnings: list[str] = []
+    if diffs:
+        sample = ", ".join(
+            f"{machine}/{side} {part}: {name_a} {slots_a} vs {name_b} {slots_b}"
+            for (machine, side, part), slots_a, slots_b in diffs[:5]
+        )
+        warnings.append(
+            f"{name_a} and {name_b} disagree on {len(diffs)} feeder part(s); "
+            f"using {name_a} ({sample})"
+        )
+    only_a = sorted(set(a_map) - set(b_map))
+    only_b = sorted(set(b_map) - set(a_map))
+    if only_a or only_b:
+        sample = ", ".join(f"{m}/{s} {p}" for m, s, p in (only_a[:3] + only_b[:3]))
+        warnings.append(
+            f"{name_a} and {name_b} list different parts ({len(only_a)} only in "
+            f"{name_a}, {len(only_b)} only in {name_b}; e.g. {sample}); "
+            f"using {name_a}"
+        )
+    return warnings
 
 
 def load_tolp_export(path: str | Path, *, front_is_one: bool = True) -> TolpExport:
@@ -542,8 +942,9 @@ def load_tolp_export(path: str | Path, *, front_is_one: bool = True) -> TolpExpo
     if not raw.exists():
         raise TolpExportError(f"Path does not exist: {raw}")
     folder = raw.parent if raw.is_file() else raw
+    suffix = raw.suffix.lower() if raw.is_file() else ""
     eoj_files = sorted(folder.glob("*.eoj"))
-    if raw.is_file() and raw.suffix.lower() == ".eoj":
+    if suffix == ".eoj":
         eoj_files = [raw]
 
     machines: list[tuple[str, str]] = []
@@ -562,7 +963,7 @@ def load_tolp_export(path: str | Path, *, front_is_one: bool = True) -> TolpExpo
         version = version or v
         warnings.extend(w)
 
-    if raw.is_file() and raw.suffix.lower() == ".pcb":
+    if suffix == ".pcb":
         pcb_paths = [raw]
     else:
         pcb_paths = _iter_pcb(folder)
@@ -570,22 +971,98 @@ def load_tolp_export(path: str | Path, *, front_is_one: bool = True) -> TolpExpo
     mfb_feeders: list[TolpFeeder] = []
     mfb_machines: dict[str, str] = {}
     mfb_warnings: list[str] = []
-    if raw.is_file() and raw.suffix.lower() == ".mfb":
+    if suffix == ".mfb":
         mfb_feeders, mfb_machines, mfb_warnings = _parse_mfb_file(
             raw, front_is_one=front_is_one
         )
-    elif not (raw.is_file() and raw.suffix.lower() == ".pcb"):
+    elif suffix != ".pcb":
+        if (not raw.is_file() or suffix == ".eoj") and len(_iter_mfb(folder)) > 1:
+            names = ", ".join(p.name for p in _iter_mfb(folder))
+            raise TolpExportError(
+                f"Multiple .mfb files found under {folder}: {names}. "
+                "Select one job .mfb file explicitly (or pick a folder with one)."
+            )
         mfb_feeders, mfb_machines, mfb_warnings = _load_mfb_export(
             folder, front_is_one=front_is_one, machines_eoj=machines
         )
     warnings.extend(mfb_warnings)
 
-    if mfb_feeders:
-        feeders = mfb_feeders
+    # CSV feeder base: explicit file, or a documented feeder CSV in the chosen
+    # folder. If the folder also has .mfb/.PCB, reconcile the CSV against them.
+    csv_path: Path | None = raw if suffix == ".csv" else None
+    if csv_path is None and not raw.is_file():
+        csv_candidates = _feeder_csv_candidates(folder)
+        if len(csv_candidates) > 1:
+            warnings.append(
+                "multiple CSV feeder bases found ("
+                + ", ".join(p.name for p in csv_candidates)
+                + f"); using {csv_candidates[0].name}"
+            )
+        if csv_candidates:
+            csv_path = csv_candidates[0]
+    csv_feeders: list[TolpFeeder] = []
+    csv_machines: dict[str, str] = {}
+    if csv_path is not None:
+        csv_feeders, csv_machines, csv_warnings = _parse_feeder_csv(
+            csv_path, machines_eoj=machines
+        )
+        warnings.extend(csv_warnings)
+    if suffix == ".csv" and not csv_feeders:
+        raise TolpExportError(
+            f"{raw.name}: CSV feeder base has no valid machine/side/slot/part rows"
+        )
+
+    model_by_name = {name: model for name, model in machines if model}
+    model_by_name.update({k: v for k, v in csv_machines.items() if v})
+
+    def _with_models(rows: Sequence[TolpFeeder]) -> list[TolpFeeder]:
+        return [
+            replace(f, model=f.model or model_by_name.get(f.machine, "")) for f in rows
+        ]
+
+    if csv_feeders and (suffix == ".csv" or not mfb_feeders):
+        feeders = _with_models(csv_feeders)
+        machine_models = dict(csv_machines)
+        for name, model in machines:
+            if name in machine_models and model:
+                machine_models[name] = model
+        if mfb_feeders:
+            warnings.extend(
+                _compare_feeder_sets(
+                    csv_feeders, mfb_feeders, name_a="CSV", name_b=".mfb"
+                )
+            )
+            for machine, model in mfb_machines.items():
+                if model and not machine_models.get(machine):
+                    machine_models[machine] = model
+        if pcb_paths:
+            pcb_feeders, _pcb_machines = _parse_pcb_paths(
+                pcb_paths,
+                folder=folder,
+                machines=machines,
+                pcb_files=pcb_files,
+                front_is_one=front_is_one,
+                warnings=warnings,
+                version=version,
+            )
+            warnings.extend(
+                _compare_feeder_sets(
+                    csv_feeders, pcb_feeders, name_a="CSV", name_b=".PCB"
+                )
+            )
+        source = "csv"
+    elif mfb_feeders:
+        feeders = _with_models(mfb_feeders)
         machine_models = dict(mfb_machines)
         for name, model in machines:
             if name in machine_models and model:
                 machine_models[name] = model
+        if csv_feeders:
+            warnings.extend(
+                _compare_feeder_sets(
+                    mfb_feeders, csv_feeders, name_a=".mfb", name_b="CSV"
+                )
+            )
         if pcb_paths:
             pcb_feeders, _pcb_machines = _parse_pcb_paths(
                 pcb_paths,
@@ -600,6 +1077,13 @@ def load_tolp_export(path: str | Path, *, front_is_one: bool = True) -> TolpExpo
         source = "mfb"
     else:
         if not pcb_paths:
+            if csv_path is not None and not csv_feeders:
+                raise TolpExportError(f"{csv_path.name}: CSV feeder base is empty")
+            if suffix == ".csv" or csv_path is not None:
+                raise TolpExportError(
+                    f"{csv_path.name if csv_path is not None else raw.name}: "
+                    "CSV feeder base has no valid machine/side/slot/part rows"
+                )
             raise TolpExportError(
                 f"No .mfb or .PCB machine files found under {folder}. "
                 "Export the T-OLP job and pick that folder."

@@ -1,64 +1,100 @@
 # WinGet manifests for ZhoelSherk.VALVET
 
-Templates for the [Windows Package Manager community repo](https://github.com/microsoft/winget-pkgs). Inno Setup and NSIS are **not** used for v1: the asset is the PyInstaller **onedir zip**.
+Templates for the [Windows Package Manager community repo](https://github.com/microsoft/winget-pkgs).
 
-The last published package folder is **0.2.0** (ALPHA zip). This repo is at
-**0.5.5.2 BETA**; do not invent an installer URL until a matching GitHub Release
-zip exists. The winget manifest for 0.5.5.2 is intentionally **not** part of this
-release — it is a separate step after the release is published and manually
-tested, because `InstallerSha256` cannot be computed until the zip exists.
+## Current state
 
-## After a public GitHub Release
+- The latest published package in `microsoft/winget-pkgs` is **0.5.3.0**
+  (synced locally in `winget/0.5.3.0/`, portable zip, manifest schema 1.28.0;
+  `winget show --id ZhoelSherk.VALVET --exact` shows it). The older `0.2.0`
+  folder is kept as history; do not overwrite either real hash.
+- This repo is at **0.5.5.3 BETA**. Starting with this release the Windows
+  workflow publishes two assets from the same PyInstaller onedir build:
+  - installer: `VALVET-<version>-windows-x64-setup.exe` (Inno Setup 6) -
+    **preferred target for the 0.5.5.3 Winget update**;
+  - portable: `VALVET-<version>-windows-x64.zip` (unchanged layout) - for manual
+    download / USB and the existing 0.5.3.0 manifest style.
+- The winget manifest for 0.5.5.3 is intentionally **not** committed before the
+  release exists: `InstallerSha256` cannot be computed until the public asset
+  exists, and a manifest must point at the real published file. The
+  `packaging/VALVET.iss` installer is unsigned, so WinGet trusts the published
+  SHA-256, not Authenticode/Cosign.
 
-1. Run **Actions → Release Windows** (`workflow_dispatch`). First time leave **draft** on, download the artifact, launch `VALVET.exe` on a real PC.
-2. Publish the Release (not draft). Asset name must stay `VALVET-<version>-windows-x64.zip`.
-3. SHA256 of that zip (job log `sha256sum`, or `CertUtil -hashfile … SHA256`).
-4. Put the hash in [`0.2.0/ZhoelSherk.VALVET.installer.yaml`](0.2.0/ZhoelSherk.VALVET.installer.yaml) (`InstallerSha256`, 64 hex chars). The all-zero value is a placeholder and must not be submitted.
+What remains for the WinGet update (after code freeze):
 
-Manifests use schema **1.12** (`ManifestVersion: 1.12.0`). Validate without admin:
+1. Run **Actions → Release Windows** (`workflow_dispatch`) with **draft** on.
+   The workflow now builds/smokes both artifacts and attaches both to the draft
+   release.
+2. Download and test both assets on a clean Windows 10 1809+/11 x64 PC:
+   portable zip launch, installer install (per-user, Start Menu shortcut),
+   launch, uninstall, and reinstall/upgrade keeping `%APPDATA%\VALVET` settings.
+3. Publish the GitHub Release (not draft). Keep asset names exactly:
+   `VALVET-0.5.5.3-windows-x64-setup.exe` and
+   `VALVET-0.5.5.3-windows-x64.zip`.
+4. Get the installer SHA-256 from the workflow job log (`sha256sum` step) or
+   locally:
+   `Get-FileHash .\VALVET-0.5.5.3-windows-x64-setup.exe -Algorithm SHA256`.
+5. Install WingetCreate if needed (`winget install --id Microsoft.WingetCreate -e`;
+   it is not required for `winget validate`) and generate/update manifests:
+
+   ```text
+   wingetcreate new https://github.com/zhoel-sherk/VALVET/releases/download/v0.5.5.3/VALVET-0.5.5.3-windows-x64-setup.exe
+   ```
+
+   For the existing package, update from the published 0.5.3.0 manifests
+   (`winget/0.5.3.0/`); `wingetcreate update ZhoelSherk.VALVET -u <installer-url> -v 0.5.5.3`
+   is the usual command, but review the result because the installer type changes
+   from portable zip to Inno:
+   - `InstallerType: inno`
+   - `Scope: user` (installer defaults to `PrivilegesRequired=lowest`)
+   - `InstallerUrl` / `InstallerSha256` for the `.exe`
+   - remove zip-only keys (`NestedInstallerType`, `NestedInstallerFiles`,
+     `ArchiveBinariesDependOnPath`).
+   Update the locale manifest ShortDescription from `ALPHA` to `BETA`, mention
+   installer + portable assets in Description, add `ReleaseNotes` for the
+   installer (SHA256/provenance), and set `ReleaseNotesUrl` to
+   `https://github.com/zhoel-sherk/VALVET/releases/tag/v0.5.5.3`.
+6. Put the resulting three manifests in `winget\0.5.5.3\` (version, installer,
+   defaultLocale), then validate without admin:
+
+   ```text
+   winget validate --manifest winget\0.5.5.3
+   ```
+
+7. Local install test (admin PowerShell first:
+   `winget settings --enable LocalManifestFiles`):
+
+   ```text
+   winget install --manifest winget\0.5.5.3
+   ```
+
+   Verify `winget list --id ZhoelSherk.VALVET`, Start Menu shortcut, launch, and
+   `winget uninstall ZhoelSherk.VALVET`.
+8. Submit the manifests to `microsoft/winget-pkgs` (WingetCreate with a GitHub
+   token, or a PR adding `manifests/z/ZhoelSherk/VALVET/0.5.5.3/`). Wait for
+   validation and merge.
+
+## Manifest schema and validation
+
+Manifests use the current schema when generated by WingetCreate/komac (the
+published 0.5.3.0 manifests use `ManifestVersion: 1.28.0`). `winget validate` is
+available on the current build PC; `Microsoft.WingetCreate` is not installed
+there yet.
 
 ```text
-winget validate --manifest winget\0.2.0
+winget validate --manifest winget\0.5.3.0
+winget validate --manifest winget\0.5.5.3
 ```
 
-### Local install test
+The old `0.2.0` folder remains historical; do not copy its zip-only installer
+fields (or 0.2.0 hashes/assets) into the new installer manifest.
 
-Admin PowerShell first: `winget settings --enable LocalManifestFiles`. Then:
+## Signatures / provenance
 
-```text
-winget install --manifest winget\0.2.0
-```
-
-`ArchiveBinariesDependOnPath: true` is required so Qt DLLs next to `VALVET.exe` resolve.
-
-### First submission to winget-pkgs
-
-Prefer **WingetCreate** (you already have `Microsoft.WingetCreate`) against the **public** asset URL:
+WinGet trusts **InstallerSha256**, not Cosign/SmartScreen. Both CI artifacts
+also carry Sigstore build provenance; optional check after publishing:
 
 ```text
-wingetcreate new https://github.com/zhoel-sherk/VALVET/releases/download/v0.2.0/VALVET-0.2.0-windows-x64.zip
-```
-
-When prompted:
-
-- Nested exe path: `VALVET\VALVET.exe`
-- *Does this executable depend on DLLs or any other files present in the zip archive?* → **Yes**
-- PackageIdentifier: `ZhoelSherk.VALVET`
-- Publisher: `Zhoel Sherk`
-- License: `MIT`
-
-Then `winget install --manifest <generated-folder>` before submitting the PR. GitHub token is required if WingetCreate opens the PR to `microsoft/winget-pkgs`.
-
-Later versions:
-
-```text
-wingetcreate update ZhoelSherk.VALVET -u https://github.com/zhoel-sherk/VALVET/releases/download/vX.Y.Z/VALVET-X.Y.Z-windows-x64.zip -v X.Y.Z
-```
-
-## Signatures
-
-WinGet trusts **InstallerSha256**, not Cosign/SmartScreen. Optional provenance from CI:
-
-```text
-gh attestation verify VALVET-0.2.0-windows-x64.zip --repo zhoel-sherk/VALVET
+gh attestation verify VALVET-0.5.5.3-windows-x64-setup.exe --repo zhoel-sherk/VALVET
+gh attestation verify VALVET-0.5.5.3-windows-x64.zip --repo zhoel-sherk/VALVET
 ```

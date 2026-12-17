@@ -20,6 +20,7 @@ _ISSUE_LABELS: dict[str, str] = {
     "mismatch": "Value mismatch",
     "custom_mismatch": "Custom mismatch",
     "duplicate_coord": "Duplicate coordinates",
+    "duplicate_ref": "Duplicate designator",
     "overlapping": "Overlapping placement",
 }
 

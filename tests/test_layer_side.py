@@ -44,8 +44,14 @@ def test_select_merge_layer_defaults() -> None:
     assert select_merge_layer_defaults(["T", "B"]) == ("T", "B")
     assert select_merge_layer_defaults(["None", "Top"]) == ("Top", "None")
     assert select_merge_layer_defaults(["None"]) == ("None", None)
-    assert select_merge_layer_defaults(["SideA", "SideB"]) == ("SideB", "SideA")
+    assert select_merge_layer_defaults(["SideA", "SideB"]) == ("SideA", "SideB")
     assert select_merge_layer_defaults(["All"]) == ("All", "All")
+    assert select_merge_layer_defaults(["F.Cu", "B.Cu"]) == ("F.Cu", "B.Cu")
+    assert select_merge_layer_defaults(["Front", "Back"]) == ("Front", "Back")
+    assert select_merge_layer_defaults(["None", "F.Cu", "B.Cu"]) == (
+        "F.Cu",
+        "B.Cu",
+    )
 
 
 def test_parse_board_side() -> None:
@@ -61,6 +67,9 @@ def test_parse_board_side() -> None:
     assert parse_board_side("none") == "top"
     assert parse_board_side("B.") == "bottom"
     assert parse_board_side("F.Cu") == "top"
+    assert parse_board_side("B.Cu") == "bottom"
+    assert parse_board_side("Front") == "top"
+    assert parse_board_side("Back") == "bottom"
     assert parse_board_side("weird") == "top"
 
 

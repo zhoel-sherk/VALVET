@@ -13,6 +13,7 @@
   "tab.report": "Отчёт",
   "tab.pcb_preview": "Просмотр ПП",
   "tab.machine_lib": "Библиотека станка",
+  "tab.scan": "Сканирование",
   "tab.settings": "Настройки",
   "tab.step_3d": "STEP 3D",
   "package.apply_table": "Применить таблицу корпусов",
@@ -280,6 +281,7 @@
   "scan.show": "Показать",
   "scan.unknown_code": "КОД НЕ НАЙДЕН В BOM",
   "scan.part_missing": "ДЕТАЛЬ НЕ НАЙДЕНА В T-OLP",
+  "scan.ambiguous": "НЕОДНОЗНАЧНО — этот код у нескольких деталей",
   "scan.no_export": "Экспорт T-OLP не загружен",
   "scan.no_source": "Загрузите BOM или выполните Merge",
   "scan.no_custom": "Нет колонки Custom",
@@ -474,5 +476,11 @@
   "clean.rules_short_cap": "CAP",
   "clean.rules_short_ind": "IND",
   "clean.err_import_failed": "Импорт не удался. Кнопка «Подробности» покажет ошибку.",
-  "clean.err_apply_failed": "Применение не удалось. Кнопка «Подробности» покажет ошибку."
+  "clean.err_apply_failed": "Применение не удалось. Кнопка «Подробности» покажет ошибку.",
+  "scan.browse_file": "Файл…",
+  "scan.search": "Найти деталь или Ref",
+  "scan.search_btn": "Найти",
+  "scan.search_missing": "ДЕТАЛЬ/REF НЕ НАЙДЕНЫ",
+  "scan.history_export": "Экспорт истории…",
+  "scan.reference_export": "Лист деталь → слот…"
 }

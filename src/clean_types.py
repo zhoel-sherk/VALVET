@@ -104,6 +104,13 @@ class CleanConfig:
     regex_master_enabled: bool = False
     regex_master_preview_scores: bool = False
 
+    def __post_init__(self) -> None:
+        # An empty separator is not a request to glue segments together: it
+        # used to make vendor_pn_slots_from_string("") raise ValueError and
+        # silently produce "040210K1%" in the legacy path.
+        if not str(self.output_separator or ""):
+            self.output_separator = "_"
+
 
 def default_clean_config(config: Optional[CleanConfig]) -> CleanConfig:
     if config is None:

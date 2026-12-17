@@ -9,6 +9,7 @@ from typing import Any
 
 from PySide6 import QtCore, QtWidgets
 
+import logger
 from app.constants import (
     PROFILE_LAST_ACTIVE_KEY,
     PROFILE_NAMES_KEY,
@@ -128,7 +129,14 @@ class ProfilesMixin:
         }
 
     def _apply_profile_payload(self, data: dict[str, Any]) -> None:
-        ui = data.get("ui") or {}
+        if not isinstance(data, dict):
+            data = {}
+
+        def _section(key: str) -> dict[str, Any]:
+            value = data.get(key)
+            return value if isinstance(value, dict) else {}
+
+        ui = _section("ui")
         lang = str(ui.get("language", "en"))
         if lang not in SUPPORTED_UI_LOCALES:
             lang = "en"
@@ -143,7 +151,7 @@ class ProfilesMixin:
         self._table_colours = merge_table_colours(tc if isinstance(tc, dict) else None)
         tbc = data.get("tab_colours")
         self._tab_colours = merge_tab_colours(tbc if isinstance(tbc, dict) else None)
-        bom = data.get("bom") or {}
+        bom = _section("bom")
         bsep = str(bom.get("separator", "auto"))
         if self.bom_separator.findText(bsep) >= 0:
             self.bom_separator.setCurrentText(bsep)
@@ -154,7 +162,7 @@ class ProfilesMixin:
         # Sheet choice is stored as a name so it survives sheet reordering; it is
         # applied when the next file populates the combo, not before.
         self._bom_saved_sheet = _as_sheet_name(bom.get("sheet"))
-        pnp = data.get("pnp") or {}
+        pnp = _section("pnp")
         psep = str(pnp.get("separator", "auto"))
         if self.pnp_separator.findText(psep) >= 0:
             self.pnp_separator.setCurrentText(psep)
@@ -194,9 +202,9 @@ class ProfilesMixin:
                 )
         sl = data.get("session_links")
         self._apply_session_links_payload(sl)
-        merge = data.get("merge") or {}
+        merge = _section("merge")
         self.merge_delete_dnp.setChecked(bool(merge.get("delete_dnp", False)))
-        rep = data.get("report") or {}
+        rep = _section("report")
         self.chk_critical.setChecked(bool(rep.get("show_critical", True)))
         self.chk_warning.setChecked(bool(rep.get("show_warning", True)))
         self.chk_info.setChecked(bool(rep.get("show_info", True)))
@@ -224,6 +232,26 @@ class ProfilesMixin:
                 self.lang_combo.setCurrentIndex(li)
             self.lang_combo.blockSignals(False)
         self._apply_ui_language(lang, save=False)
+        if getattr(self, "bom_col_combos", None):
+            self._apply_pending_profile_bom_mappings()
+        if getattr(self, "pnp_col_combos", None):
+            self._apply_pending_profile_pnp_mappings()
+        pkg = getattr(self, "_package_tab", None)
+        if pkg is not None and hasattr(pkg, "set_profile_id"):
+            pkg.set_profile_id(self._current_profile_id())
+
+    def _store_current_profile_state(self, pid: str) -> None:
+        if not pid or not hasattr(self, "_settings"):
+            return
+        try:
+            payload = self._gather_profile_payload()
+            self._settings.setValue(
+                f"profiles/{pid}/state_json",
+                json.dumps(payload, ensure_ascii=False),
+            )
+        except Exception as e:
+            self._log(f"Profile save before switch failed: {e}", "warning")
+            logger.warning("Profile save before switch failed: %s", e)
 
     def _save_full_profile_snapshot(self) -> None:
         if not hasattr(self, "_settings"):
@@ -257,6 +285,19 @@ class ProfilesMixin:
         if getattr(self, "_restoring_settings", False):
             return
         pid = self._current_profile_id()
+        try:
+            old_pid = self._sanitize_profile_id(
+                str(
+                    self._settings.value(PROFILE_LAST_ACTIVE_KEY, "default")
+                    or "default"
+                )
+            )
+        except Exception:
+            old_pid = "default"
+        if old_pid and old_pid != pid:
+            # Persist the outgoing profile's widgets before switching; otherwise
+            # closing the app later wrote them into the destination profile.
+            self._store_current_profile_state(old_pid)
         self._settings.setValue(PROFILE_LAST_ACTIVE_KEY, pid)
         raw = str(self._settings.value(f"profiles/{pid}/state_json", "") or "").strip()
         if not raw:
@@ -264,8 +305,11 @@ class ProfilesMixin:
             return
         try:
             self._restoring_settings = True
-            self._apply_profile_payload(json.loads(raw))
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("profile state is not a JSON object")
+            self._apply_profile_payload(parsed)
+        except (json.JSONDecodeError, TypeError, ValueError, AttributeError) as e:
             self._log(self.ui_tr("msg.profile_load_failed", err=str(e)), "warning")
         finally:
             self._restoring_settings = False

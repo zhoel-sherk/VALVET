@@ -157,7 +157,13 @@ def coord_cell_float_for_math(value: object) -> Optional[float]:
     s = strip_trailing_coord_units(str(value).strip())
     if not s:
         return None
-    s = re.sub(r"[^\d.,\-]", "", s.replace(" ", ""))
+    compact = s.replace(" ", "")
+    for cand in (compact, compact.replace(",", ".")):
+        try:
+            return float(cand)
+        except ValueError:
+            pass
+    s = re.sub(r"[^\d.,\-]", "", compact)
     if not s or s == "-":
         return None
     last_dot = s.rfind(".")
@@ -599,24 +605,27 @@ def _check_row_valid_whitespace_sp(row_cells: list[str]) -> bool:
 def _read_sp_quoted_row(row_cells: list[str]) -> list[str]:
     """Merge double-quoted runs for SPACES / *sp rows."""
     row_out: list[str] = []
-    quoted_cell = ""
+    quoted_cell: Optional[str] = None
     for cell in row_cells:
-        if cell.startswith('"'):
-            quoted_cell = cell
-        elif len(quoted_cell) > 0:
-            quoted_cell += " "
-            quoted_cell += cell
-            if cell.endswith('"'):
-                quoted_cell = quoted_cell[1:-1]
-                row_out.append(quoted_cell)
-                quoted_cell = ""
+        if quoted_cell is None:
+            if cell.startswith('"'):
+                inner = cell[1:]
+                if len(cell) >= 2 and inner.endswith('"'):
+                    row_out.append(inner[:-1])
+                else:
+                    quoted_cell = inner
+            else:
+                row_out.append(cell.strip())
         else:
-            row_out.append(cell.strip())
-    if quoted_cell:
-        # Unterminated quote: the buffered tail used to fall out of the loop
-        # unread, which dropped a cell and shifted every later column one place
-        # left on that row.
-        row_out.append(quoted_cell[1:] if quoted_cell.startswith('"') else quoted_cell)
+            if cell.endswith('"'):
+                quoted_cell = f"{quoted_cell} {cell[:-1]}"
+                row_out.append(quoted_cell)
+                quoted_cell = None
+            else:
+                quoted_cell = f"{quoted_cell} {cell}"
+    if quoted_cell is not None:
+        # Unterminated quote: keep the buffered tail so the cell is not lost.
+        row_out.append(quoted_cell)
     return row_out
 
 
@@ -704,7 +713,7 @@ def detect_fixed_width_columns(
     splitting, so a misdetection degrades to today's behaviour.
     """
     rows = [ln for ln in lines if _check_row_valid_whitespace_sp(ln.split())]
-    if len(rows) < 20:
+    if len(rows) < 3:
         return None
 
     widths = Counter(len(ln) for ln in rows)
@@ -865,6 +874,10 @@ def _read_csv_frame(
         on_bad_lines=_count_and_drop,
         # pandas only accepts a callable on_bad_lines on the python engine.
         engine="python",
+        # Keep every cell verbatim: leading zeros in inventory codes and
+        # literal "NA"/"NULL" text must survive; parsers convert numbers.
+        dtype=str,
+        keep_default_na=False,
     )
     if skipped:
         logger.warning(
@@ -894,8 +907,10 @@ def _read_csv(
     if skip_meta:
         start_row = _find_data_start(path)
 
-    # Detect if fixed-width (multiple spaces as columns)
-    is_fixed_width = _is_fixed_width(path, start_row)
+    # Detect fixed-width (multiple spaces as columns) only for an automatic
+    # separator guess: an explicit comma/tab choice must be honoured (a quoted
+    # CSV field with two spaces is not a fixed-width file).
+    is_fixed_width = _is_fixed_width(path, start_row) if separator is None else False
 
     if is_fixed_width:
         return _read_fixed_width(path, start_row)
@@ -941,6 +956,9 @@ def _is_fixed_width(path: str, start_row: int) -> bool:
                 break
             line = line.rstrip("\n")
             if not line:
+                continue
+            if "," in line or ";" in line or "\t" in line:
+                # Delimited CSV/TSV, not a fixed-width table.
                 continue
             if "  " in line and "\t" not in line:
                 if len(line) > 20 and " " in line:
@@ -1119,6 +1137,38 @@ def _find_data_start(path: str) -> int:
                 ]
             )
 
+            # Header row in a delimited file: check normalized cell names
+            # before the quoted-line heuristic below (which otherwise reads a
+            # quoted data row such as ``"R1",00123,10`` as the header and
+            # drops the real header line).
+            if "," in line or "\t" in line:
+                cells = [
+                    c.strip().strip('"').strip().lower()
+                    for c in re.split(r"[,\t]", line)
+                ]
+                header_cells = {
+                    "ref",
+                    "refdes",
+                    "designator",
+                    "value",
+                    "comment",
+                    "qty",
+                    "quantity",
+                    "part",
+                    "partnumber",
+                    "part number",
+                    "footprint",
+                    "package",
+                    "layer",
+                    "side",
+                    "rotation",
+                    "description",
+                    "manufacturer",
+                    "mpn",
+                }
+                if any(c in header_cells for c in cells):
+                    return i
+
             # Has quoted CSV header (has both quotes and comma)
             if line.startswith('"') and '"' in line and "," in line:
                 return i
@@ -1173,8 +1223,15 @@ def _clean_empty_rows(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
 
-    # Drop all-NaN rows
+    # Drop all-NaN rows (and all-empty-string rows from CSV keep_default_na=False)
     df = df.dropna(how="all")
+    if not df.empty:
+        blank_mask = df.apply(
+            lambda col: col.map(
+                lambda v: pd.isna(v) if not isinstance(v, str) else not v.strip()
+            )
+        )
+        df = df[~blank_mask.all(axis=1)]
 
     # Drop Excel separator rows starting with ___
     if not df.empty and len(df.columns) > 0:
@@ -1446,6 +1503,17 @@ class SMTDataProcessor:
             f"Cross-check: {len(bom_parts)} BOM designators, {len(pnp_parts)} PnP rows",
             "info",
         )
+        # Duplicate designators in PnP used to be overwritten in the dict above,
+        # so cross-check reported "PnP is good" while Merge kept both rows.
+        for ref, count in sorted(Counter(self._last_pnp_duplicate_refs).items()):
+            results.append(
+                CrossCheckResult(
+                    designator=ref,
+                    issue_type="duplicate_ref",
+                    pnp_value=f"{count + 1} PnP rows",
+                    severity="critical",
+                )
+            )
 
         # 1. BOM refs absent from PnP (parts the line will not place)
         for designator, bom_comment in bom_parts.items():
@@ -1674,6 +1742,7 @@ class SMTDataProcessor:
     ) -> dict[str, tuple]:
         """Collect PnP rows for compare."""
         parts = {}
+        self._last_pnp_duplicate_refs: list[str] = []
 
         # Skip if designator_idx is -1
         if designator_idx < 0:
@@ -1745,8 +1814,12 @@ class SMTDataProcessor:
 
             for d in designators:
                 key = designator_key(d)
-                if key:
-                    parts[key] = (comment, footprint, coord_x, coord_y, layer)
+                if not key:
+                    continue
+                if key in parts:
+                    self._last_pnp_duplicate_refs.append(key)
+                    continue
+                parts[key] = (comment, footprint, coord_x, coord_y, layer)
 
         return parts
 
@@ -1900,9 +1973,12 @@ class SMTDataProcessor:
             bom_custom_columns,
             log_prefix="Merge custom",
         )
-        pnp_custom_present = [
-            (name, col) for name, col in pnp_custom_columns if col in pnp_cols
-        ]
+        pnp_cols_by_str = {str(c): c for c in pnp_cols}
+        pnp_custom_present = []
+        for name, col in pnp_custom_columns:
+            actual = col if col in pnp_cols else pnp_cols_by_str.get(str(col))
+            if actual is not None:
+                pnp_custom_present.append((name, actual))
 
         # Build merged frame
         merged = []
@@ -2062,6 +2138,29 @@ def normalize_designators(designator_string: str) -> tuple[list[str], list[str]]
     tokens = [t.strip() for t in tokens if t.strip()]
 
     for token in tokens:
+        # Designator range: C1-C3 / R10-R12 (optional repeated prefix on the
+        # end: C1-3). Expand ascending; anything else stays a literal token.
+        rm = re.fullmatch(
+            r"([A-Za-z]+)(\d+)[-\u2010-\u2015\u2212](?:([A-Za-z]+))?(\d+)",
+            token,
+        )
+        if rm:
+            p1, n1, p2, n2 = rm.groups()
+            if p2 is None or p2.upper() == p1.upper():
+                lo, hi = int(n1), int(n2)
+                if 0 <= hi - lo <= 1000 and hi >= lo:
+                    width = len(n1) if n1.startswith("0") else 0
+                    expanded = [
+                        f"{p1.upper()}{str(i).zfill(width) if width else i}"
+                        for i in range(lo, hi + 1)
+                    ]
+                    expanded = [e.upper() for e in expanded]
+                    warnings.append(
+                        f"Expanded designator range: {token} → {', '.join(expanded)}"
+                    )
+                    result.extend(expanded)
+                    continue
+
         # Split sticky designators by detecting digit-to-letter boundaries only
         # when the letters start another designator (letters followed by a
         # digit). A trailing letter run is a multi-unit suffix, not a new
@@ -2114,7 +2213,12 @@ def custom_values_by_ref(
     if not custom or designator_col is None:
         return out
     columns = list(df.columns)
-    present = [(name, col) for name, col in custom if col in columns]
+    by_str = {str(c): c for c in columns}
+    present = []
+    for name, col in custom:
+        actual = col if col in columns else by_str.get(str(col))
+        if actual is not None:
+            present.append((name, actual))
     if not present:
         return out
     for _, row in df.iterrows():

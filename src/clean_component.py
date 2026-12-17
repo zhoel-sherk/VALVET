@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from dataclasses import replace
 from typing import TYPE_CHECKING, AbstractSet, List, Optional, Tuple
 
@@ -40,13 +41,76 @@ def _default_config(config: Optional[CleanConfig]) -> CleanConfig:
     return default_clean_config(config)
 
 
+_UNICODE_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\u2043"
+
+
 def _norm_hanwha(s: str) -> str:
     """
-    Hanwha compare key: remove spacer class only (+ - # _ whitespace), keep '.' so
-    4.7K and 47K stay distinct (alnum-only folding used to merge them incorrectly).
+    Hanwha compare key: NFKC + casefold, remove spacer class (+ - # _ / and
+    all Unicode dashes/whitespace), keep '.' only between digits so 4.7K and
+    47K stay distinct while ``GC.TR`` / ``GC-TR`` compare equal.
     """
-    t = str(s).strip().casefold()
-    return re.sub(r"[\s+\-#_/]+", "", t)
+    t = unicodedata.normalize("NFKC", str(s)).strip().casefold()
+    t = t.replace("\u00b5", "u").replace("\u03bc", "u")
+    t = t.translate({ord(ch): "-" for ch in _UNICODE_DASHES})
+    t = re.sub(r"[\s+\-#_/]+", "", t)
+    # A dot not between digits is a separator (THL74AHC1G08GC.TR = ...GC-TR).
+    t = re.sub(r"(?<!\d)\.|\.(?!\d)", "", t)
+    return t
+
+
+def _fold_raw_hanwha(s: str) -> str:
+    return unicodedata.normalize("NFKC", str(s)).strip().casefold()
+
+
+def _hanwha_norm_map(raw: str) -> tuple[str, list[int]]:
+    """Normalized compare key plus the raw character index of each key char."""
+    raw_s = str(raw)
+    chars: list[str] = []
+    idxs: list[int] = []
+    for i, ch in enumerate(raw_s):
+        u = unicodedata.normalize("NFKC", ch).casefold()
+        if u in ("\u00b5", "\u03bc"):
+            u = "u"
+        if u in _UNICODE_DASHES:
+            u = "-"
+        for uc in u:
+            if uc.isspace() or uc in "+-#_/":
+                continue
+            if uc == ".":
+                prev_ch = raw_s[i - 1] if i > 0 else ""
+                next_ch = raw_s[i + 1] if i + 1 < len(raw_s) else ""
+                if not (prev_ch.isdigit() and next_ch.isdigit()):
+                    continue
+            chars.append(uc)
+            idxs.append(i)
+    return "".join(chars), idxs
+
+
+def _hanwha_literal_flags(
+    nc: str, idx: list[int], raw_comment: str, np: str
+) -> tuple[bool, bool]:
+    """``(matched, clean_boundary)`` for ``np`` inside normalized ``nc``.
+
+    ``clean_boundary`` is False when the raw match is glued to another
+    alphanumeric character (``LM393`` inside ``LM393DR``, ``...T2`` inside
+    ``...T2X``) — a different part, not an exact match.
+    """
+    raw_s = str(raw_comment)
+    found = False
+    start = 0
+    while True:
+        pos = nc.find(np, start)
+        if pos < 0:
+            return found, False
+        found = True
+        rstart = idx[pos]
+        rend = idx[pos + len(np) - 1]
+        before = raw_s[rstart - 1] if rstart > 0 else ""
+        after = raw_s[rend + 1] if rend + 1 < len(raw_s) else ""
+        if not (before.isalnum() or after.isalnum()):
+            return True, True
+        start = pos + 1
 
 
 def _hanwha_primary_match(
@@ -57,23 +121,24 @@ def _hanwha_primary_match(
     footprint: str = "",
     part_groups: Optional[dict[str, str]] = None,
 ) -> Optional[Tuple[str, str]]:
-    """
-    Longest PARTNAME whose norm is a substring of norm(comment).
+    """Longest PARTNAME whose norm is a substring of norm(comment).
 
-    If norm(part) == norm(comment) but the raw strings differ, or norm(part) is a
-    substring of norm(comment) while the MDB PARTNAME is **not** a literal substring
-    of the BOM (spacer / punctuation variants), mark ``PARTIAL hanwha_mdb`` when
-    ``partial_match`` is True; otherwise ``hanwha_mdb``.
+    A literal occurrence glued to another alphanumeric character (``LM393``
+    inside ``LM393DR``) is a suffix/prefix extension of a different part and is
+    reported as ``PARTIAL hanwha_mdb`` regardless of the flag, so strict export
+    checking sees it. Distinct part names tying on every quality metric are
+    ``AMBIGUOUS hanwha_mdb`` rather than an arbitrary pick.
     """
     s = str(comment).strip()
     if not s or not partnames:
         return None
-    nc = _norm_hanwha(s)
+    nc, nc_idx = _hanwha_norm_map(s)
     if len(nc) < 2:
         return None
+    folded_raw = _fold_raw_hanwha(s)
     groups = part_groups or {}
     fp = _norm_hanwha(footprint) if footprint else ""
-    scored: list[tuple[int, int, int, str, str]] = []
+    scored: list[dict[str, object]] = []
     for pn in sorted(partnames, key=lambda x: str(x).casefold()):
         p = str(pn).strip()
         if len(p) < 2:
@@ -81,28 +146,45 @@ def _hanwha_primary_match(
         np = _norm_hanwha(p)
         if len(np) < 2 or np not in nc:
             continue
+        matched, literal_clean = _hanwha_literal_flags(nc, nc_idx, s, np)
+        bad_boundary = matched and not literal_clean
+        literal_raw = _fold_raw_hanwha(p) in folded_raw
+        exact_raw = _fold_raw_hanwha(p) == folded_raw
         gnorm = _norm_hanwha(str(groups.get(p, "") or ""))
         bonus = 1 if fp and (fp in np or fp in gnorm) else 0
-        scored.append((bonus, len(np), len(p), np, p))
+        metric = (
+            int(not bad_boundary),
+            int(exact_raw),
+            bonus,
+            len(np),
+        )
+        scored.append(
+            {
+                "metric": metric,
+                "pn": p,
+                "np": np,
+                "literal_raw": literal_raw,
+                "bad_boundary": bad_boundary,
+                "exact_raw": exact_raw,
+            }
+        )
     if not scored:
         return None
-    scored.sort(reverse=True)
+    scored.sort(key=lambda c: c["metric"], reverse=True)  # type: ignore[arg-type,return-value]
     top = scored[0]
-    # 4-key tie test: bonus, len(norm), len(raw), and the normalized PN itself.
-    # Two spellings of the same normalized part (``PART-A`` / ``PART_A``) are a
-    # genuine ambiguity; two *different* parts that merely share a length are not,
-    # and reporting those as AMBIGUOUS silently dropped the correct one.
-    ties = [x for x in scored if x[:4] == top[:4]]
-    best_pn = top[4]
-    nbest = _norm_hanwha(best_pn)
-    literal_in = best_pn.strip().casefold() in s.casefold()
+    ties = [c for c in scored if c["metric"] == top["metric"]]
     if len(ties) > 1:
-        return (best_pn, "AMBIGUOUS hanwha_mdb")
+        return (str(top["pn"]), "AMBIGUOUS hanwha_mdb")
+    best_pn = str(top["pn"])
+    nbest = str(top["np"])
+    if bool(top["bad_boundary"]):
+        # Different part: never claim an exact hanwha_mdb match.
+        return (best_pn, "PARTIAL hanwha_mdb")
     if nbest == nc:
         if partial_match and best_pn.strip() != s.strip():
             return (best_pn, "PARTIAL hanwha_mdb")
         return (best_pn, "hanwha_mdb")
-    if partial_match and not literal_in:
+    if partial_match and not bool(top["literal_raw"]):
         return (best_pn, "PARTIAL hanwha_mdb")
     return (best_pn, "hanwha_mdb")
 
@@ -114,11 +196,12 @@ def _hanwha_fuzzy_partial_best(
     score_cutoff: float,
     min_query_chars: int,
 ) -> Optional[Tuple[str, str, float]]:
-    """
-    Fallback when primary substring match failed: ``rapidfuzz.fuzz.partial_ratio`` on
-    ``_norm_hanwha`` keys (tolerates small typos / OCR noise vs strict ``nc in np``).
+    """Fuzzy fallback when primary substring match failed.
 
-    Returns ``(PARTNAME, PARTIAL hanwha_mdb, score)`` or None.
+    Matches query tokens directionally against the normalized PARTNAME (so
+    ``W25Q128`` inside a longer comment still finds ``W25Q128JVSIQ``), allows
+    one edit for short part numbers, and reports AMBIGUOUS when distinct parts
+    tie at the best score instead of picking the longest variant.
     """
     from rapidfuzz import fuzz
 
@@ -130,8 +213,19 @@ def _hanwha_fuzzy_partial_best(
     nc = _norm_hanwha(s)
     if len(nc) < min_query_chars:
         return None
-    best: Optional[Tuple[float, int, int, str]] = None
-    # (score, len(np), len(raw pn), pn) — prefer higher score, longer norm, longer raw.
+    raw_tokens = [t for t in re.split(r"[\s,;|]+", s) if t]
+    queries: list[str] = []
+    for t in raw_tokens:
+        q = _norm_hanwha(t)
+        if len(q) >= min_query_chars and q not in queries:
+            queries.append(q)
+    if len(nc) >= min_query_chars and nc not in queries:
+        queries.append(nc)
+    if not queries:
+        return None
+    best_rank: Optional[tuple[int, float]] = None
+    top: list[tuple[str, str, float]] = []
+    cutoff = float(score_cutoff)
     for pn in sorted(partnames, key=lambda x: str(x).casefold()):
         p = str(pn).strip()
         if len(p) < 2:
@@ -139,19 +233,39 @@ def _hanwha_fuzzy_partial_best(
         np = _norm_hanwha(p)
         if len(np) < 2:
             continue
-        # Very short query vs very long PN: substring-style false positives (e.g. «00»).
-        if len(nc) < 8 and len(np) > max(32, len(nc) * 8):
+        # Allow one substitution/insertion on short MPNs: 6/7 chars at 88
+        # would reject a single typo such as TP4O56 vs TP4056.
+        adaptive = cutoff
+        if len(np) <= 10:
+            adaptive = min(cutoff, 100.0 * (len(np) - 1) / len(np))
+        exact_token = np in queries
+        best_sc = 0.0
+        for q in queries:
+            if len(q) < 8 and len(np) > max(32, len(q) * 8):
+                continue
+            sc = float(fuzz.partial_ratio(q, np))
+            if sc > best_sc:
+                best_sc = sc
+        if not exact_token and best_sc + 1e-9 < adaptive:
             continue
-        sc = float(fuzz.partial_ratio(nc, np))
-        if sc < score_cutoff:
-            continue
-        cand = (sc, len(np), len(p), p)
-        if best is None or cand > best:
-            best = cand
-    if not best:
+        rank = (int(exact_token), round(best_sc, 6))
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            top = [(p, np, best_sc)]
+        elif rank == best_rank:
+            top.append((p, np, best_sc))
+    if not top or best_rank is None:
         return None
-    _, _, _, pn = best
-    return (pn, "PARTIAL hanwha_mdb", best[0])
+    # Prefer a non-underscore spelling when only the raw spelling differs;
+    # distinct normalized parts at the same rank stay AMBIGUOUS.
+    distinct_norms = {np for _p, np, _sc in top}
+    if len(distinct_norms) > 1:
+        pn = sorted(top, key=lambda x: (x[0].endswith("_"), x[0].casefold()))[0][0]
+        return (pn, "AMBIGUOUS hanwha_mdb", top[0][2])
+    pn = sorted(top, key=lambda x: (x[0].endswith("_"), len(x[0]), x[0].casefold()))[0][
+        0
+    ]
+    return (pn, "PARTIAL hanwha_mdb", top[0][2])
 
 
 def match_hanwha_mdb_partname(
@@ -676,16 +790,13 @@ def _try_ferrite_bead_clean(s: str) -> Optional[Tuple[str, str, str, str]]:
 def _ferrite_bead_passthrough(s: str, sep: str = "") -> Tuple[str, str, str, str]:
     """Keep FERRITE_BEAD type even when series MPN is unknown (no RES/IND fallthrough).
 
-    ``sep`` empty means "not configured"; ``split_joined_clean_comment`` resolves it
-    to the default join, same as the other call sites.
+    The joined tail is taken only when it looks like a real part number; a
+    quantity tail (``FERRITE BEAD 600R | 1``) must not become the cleaned value.
     """
     hit = _try_ferrite_bead_clean(s)
     if hit:
         return hit
-    from parsers.bom_text_utils import joined_clean_comment_mpn
-
-    tail = joined_clean_comment_mpn(s, sep).strip()
-    cleaned = tail or str(s).strip()
+    cleaned = _other_type_parse_target(s, sep)
     return (cleaned, "FERRITE_BEAD", "FB", "other")
 
 
@@ -952,9 +1063,10 @@ def _clean_one_regex_master(
                     return hit[0], "OTHER", "OTHER", hit[1], "", None
         elif sid == "regex":
             master_candidates.extend(_collect_special_other_arbiter_candidates(s))
-            hp = _collect_hanwha_partial_arbiter_candidate(s, cfg)
-            if hp and ctype == "OTHER":
-                master_candidates.append(hp)
+            if "hanwha" not in disabled:
+                hp = _collect_hanwha_partial_arbiter_candidate(s, cfg)
+                if hp and ctype == "OTHER":
+                    master_candidates.append(hp)
             master_candidates.extend(_collect_regex_arbiter_candidates(s, ctype, cfg))
             picked = pick_best(master_candidates)
             if picked:

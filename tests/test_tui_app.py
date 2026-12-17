@@ -144,6 +144,33 @@ def test_tui_save_default_path_is_relative_filename() -> None:
     _run_tui(_act)
 
 
+def test_tui_read_maps_puts_rotation_and_layer_in_pnp_mappings() -> None:
+    async def _act(app, pilot):
+        for wid, val in (
+            ("#bom_ref", "Ref"),
+            ("#bom_comment", "Comment"),
+            ("#pnp_ref", "Designator"),
+            ("#pnp_x", "Mid X"),
+            ("#pnp_y", "Mid Y"),
+            ("#pnp_rot", "Rotation"),
+            ("#pnp_layer", "Layer"),
+            ("#pnp_foot", "Footprint"),
+        ):
+            app.query_one(wid, Input).value = val
+        app._read_maps()
+        assert app.session.bom_mappings == {"REF": "Ref", "Comment": "Comment"}
+        assert app.session.pnp_mappings == {
+            "REF": "Designator",
+            "X": "Mid X",
+            "Y": "Mid Y",
+            "Rotation": "Rotation",
+            "Layer": "Layer",
+            "Footprint": "Footprint",
+        }
+
+    _run_tui(_act)
+
+
 def test_tui_no_pyside6_imports() -> None:
     src = Path(__file__).resolve().parents[1] / "src" / "cli" / "tui_app.py"
     text = src.read_text(encoding="utf-8")

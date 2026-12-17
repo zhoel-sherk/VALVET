@@ -37,6 +37,8 @@ class PackageTab(QtWidgets.QWidget):
         store_path = (
             db_path if db_path is not None else package_vspd_dir(pid) / "vspd.sqlite"
         )
+        self._db_path_fixed = db_path
+        self._store_profile_id = pid
         self._store = PackageStore(store_path)
 
         root = QtWidgets.QHBoxLayout(self)
@@ -135,6 +137,19 @@ class PackageTab(QtWidgets.QWidget):
         return str(
             self._settings.value(PROFILE_LAST_ACTIVE_KEY, "default") or "default"
         )
+
+    def set_profile_id(self, pid: str) -> None:
+        """Point the package catalog at the active profile's vspd.sqlite."""
+        pid = str(pid or "default")
+        if self._db_path_fixed is not None or pid == self._store_profile_id:
+            return
+        try:
+            self._store.close()
+        except Exception:
+            pass
+        self._store_profile_id = pid
+        self._store = PackageStore(package_vspd_dir(pid) / "vspd.sqlite")
+        self._reload_table()
 
     def _reload_table(self) -> None:
         needle = (
