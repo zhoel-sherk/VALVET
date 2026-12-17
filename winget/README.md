@@ -39,10 +39,16 @@ Local manifest testing requires an elevated PowerShell once for
 testing). `Microsoft.WingetCreate` is not installed on the build PC, so the
 manifests were prepared by hand from the published 0.5.3.0 layout.
 
-## Submission checklist for `microsoft/winget-pkgs`
+## Submission status
 
-- [ ] Checked there are no other open PRs for `ZhoelSherk.VALVET` (checked
-      before submitting: none).
+PR opened: https://github.com/microsoft/winget-pkgs/pull/509254
+(`Update ZhoelSherk.VALVET to 0.5.5.3`), Microsoft CLA check passed, validation
+pipeline running.
+
+### Checklist checked before submission
+
+- [x] Checked there are no other open PRs for `ZhoelSherk.VALVET` (none at
+      submission time).
 - [ ] PR modifies only `manifests/z/ZhoelSherk/VALVET/0.5.5.3/` (version,
       installer, and `locale.en-US` manifests).
 - [x] Validated locally with `winget validate --manifest winget\0.5.5.3`.
