@@ -42,21 +42,24 @@ manifests were prepared by hand from the published 0.5.3.0 layout.
 ## Submission status
 
 PR opened: https://github.com/microsoft/winget-pkgs/pull/509254
-(`Update ZhoelSherk.VALVET to 0.5.5.3`), Microsoft CLA check passed, validation
-pipeline running.
+(`Update ZhoelSherk.VALVET to 0.5.5.3`). All validation checks passed
+(`Azure-Pipeline-Passed`, `Validation-Completed`), Microsoft CLA check passed.
+The PR is now awaiting volunteer moderator approval; `Manifest-Metadata-Consistency`
+is expected because 0.5.5.3 intentionally switches from the portable zip to the
+Inno Setup `.exe` installer (documented in a PR comment).
 
 ### Checklist checked before submission
 
 - [x] Checked there are no other open PRs for `ZhoelSherk.VALVET` (none at
       submission time).
-- [ ] PR modifies only `manifests/z/ZhoelSherk/VALVET/0.5.5.3/` (version,
+- [x] PR modifies only `manifests/z/ZhoelSherk/VALVET/0.5.5.3/` (version,
       installer, and `locale.en-US` manifests).
 - [x] Validated locally with `winget validate --manifest winget\0.5.5.3`.
 - [x] Tested locally with `winget install --manifest winget\0.5.5.3` and
       `winget uninstall`.
 - [x] Manifest conforms to the 1.28 schema (`ManifestVersion: 1.28.0`).
-- [ ] Signed the Contributor License Agreement (if not already on file).
-- [ ] Linked to an issue (only if applicable; not needed for this update).
+- [x] Signed the Contributor License Agreement (CLA check passed).
+- [x] Linked to an issue (not applicable for a routine version update).
 
 ### Manifest fields to preserve
 
