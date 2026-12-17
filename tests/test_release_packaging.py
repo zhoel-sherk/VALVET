@@ -73,6 +73,44 @@ def test_docs_reference_current_installer_and_portable_names() -> None:
     assert "python tools/version.py show" in WORKFLOW_PATH.read_text(encoding="utf-8")
 
 
+def test_winget_0_5_5_3_manifests_use_1_28_and_inno_installer() -> None:
+    """The committed Winget update targets the installable setup .exe."""
+    import re
+
+    folder = REPO_ROOT / "winget" / __version__
+    version_yaml = folder / "ZhoelSherk.VALVET.yaml"
+    installer_yaml = folder / "ZhoelSherk.VALVET.installer.yaml"
+    locale_yaml = folder / "ZhoelSherk.VALVET.locale.en-US.yaml"
+    for path in (version_yaml, installer_yaml, locale_yaml):
+        assert path.is_file(), path
+
+    version_text = version_yaml.read_text(encoding="utf-8")
+    installer_text = installer_yaml.read_text(encoding="utf-8")
+    locale_text = locale_yaml.read_text(encoding="utf-8")
+    for text in (version_text, installer_text, locale_text):
+        assert "ManifestVersion: 1.28.0" in text
+        assert f"PackageVersion: {__version__}" in text
+        assert "1.28.0.schema.json" in text
+
+    assert "InstallerType: inno" in installer_text
+    assert "Scope: user" in installer_text
+    assert "Architecture: x64" in installer_text
+    assert f"VALVET-{__version__}-windows-x64-setup.exe" in installer_text
+    assert "NestedInstaller" not in installer_text
+    assert "ArchiveBinariesDependOnPath" not in installer_text
+    match = re.search(r"InstallerSha256: ([0-9A-Fa-f]{64})", installer_text)
+    assert match, "installer manifest needs the published 64-hex SHA-256"
+    assert (
+        match.group(1).upper()
+        == "71291A5F6E8A1933D55F4538ADAB65C947BDF41EBD65CA5A863961FDAFADCFD8"
+    )
+
+    assert "ShortDescription:" in locale_text
+    assert "BETA" in locale_text and "ALPHA" not in locale_text
+    assert f"releases/tag/v{__version__}" in locale_text
+    assert "Inno Setup installer" in locale_text
+
+
 def test_installer_command_uses_version_and_paths(tmp_path: Path) -> None:
     iscc = tmp_path / "ISCC.exe"
     iscc.write_bytes(b"MZ")
