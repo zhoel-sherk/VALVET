@@ -12,4 +12,4 @@ python-calamine>=0.3.0
 gerbonara
 pygerber[svg]>=2.4.3,<3
 regex
-rapidfuzz>=3.0.0,<4
+rapidfuzz>=4.0.1,<5
